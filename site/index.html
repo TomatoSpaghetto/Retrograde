@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retrograde</title>
+<meta name="claude:search" content="A chess app that loads a position from a screenshot, a move list or a board you set up, lets you play on from it against Stockfish, and works backwards to find games that could have reached it. It also finds move sequences that connect two positions, graded by Stockfish. A large slate-blue board with an eval bar beside a side panel of tabs, like an analysis board with a proof-game solver.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect x='9' y='9' width='22' height='22' rx='3' fill='%23dfe4e8'/%3E%3Cpath d='M9 9h11v11H9zM20 20h11v11H20z' fill='%237c94a9'/%3E%3Cpath d='M33.5 13A15.5 15.5 0 1 0 35 23' fill='none' stroke='%23e8492b' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 40 40" aria-hidden="true"><rect x="9" y="9" width="22" height="22" rx="3" fill="var(--sq-l)"/><path d="M9 9h11v11H9zM20 20h11v11H20z" fill="var(--sq-d)"/><path d="M33.5 13A15.5 15.5 0 1 0 35 23" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/><path d="M28.5 12.5l5.6.6.4-5.6" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <div><h1>Retrograde</h1><p>Chess positions, forwards and backwards</p></div>
+  </div>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" id="tab-setup" data-tab="setup" aria-selected="true">Set up</button>
+    <button role="tab" id="tab-play" data-tab="play" aria-selected="false">Play</button>
+    <button role="tab" id="tab-trace" data-tab="trace" aria-selected="false">How did we get here?</button>
+    <button role="tab" id="tab-path" data-tab="path" aria-selected="false">A → B</button>
+  </nav>
+</header>
+
+<main class="layout">
+  <section class="stage" aria-label="Board">
+    <div class="board-wrap">
+      <div class="board-row">
+        <div class="evalbar off" id="evalbar" title="Evaluation"><div class="fill"></div><span class="ev hi"></span><span class="ev lo"></span></div>
+        <div id="board"><div class="loading">Loading the chess engine…</div></div>
+      </div>
+      <div class="board-bar">
+        <span class="status" id="status" aria-live="polite"></span>
+        <div class="navs" id="navs" hidden>
+          <button class="icon" id="navFirst" aria-label="First position">⏮</button>
+          <button class="icon" id="navPrev" aria-label="Previous move">◀</button>
+          <button class="icon" id="navNext" aria-label="Next move">▶</button>
+          <button class="icon" id="navLast" aria-label="Last position">⏭</button>
+        </div>
+        <button class="icon" id="flip" aria-label="Flip board" title="Flip board (F)">⇅</button>
+        <select id="boardTheme" aria-label="Board colours" style="width:auto;min-height:44px">
+          <option value="slate">Slate</option><option value="walnut">Walnut</option><option value="green">Green</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <!-- SET UP -->
+    <div data-pane="setup">
+      <div style="display:grid;gap:14px">
+        <h2>Set up a position</h2>
+        <div class="seg" role="tablist" id="setupSeg" aria-label="How to enter the position">
+          <button data-sub="shot" aria-selected="true">Screenshot</button>
+          <button data-sub="moves" aria-selected="false">Moves or FEN</button>
+          <button data-sub="edit" aria-selected="false">Edit board</button>
+        </div>
+
+        <div data-subpane="shot" style="display:grid;gap:12px">
+          <div class="seg" id="srcSeg" aria-label="Image type">
+            <button data-src="screenshot" aria-selected="true">Screenshot</button>
+            <button data-src="photo" aria-selected="false">Photo of a real board (beta)</button>
+          </div>
+          <label class="drop" id="drop">
+            <input type="file" accept="image/*" id="file" hidden>
+            <strong>Paste, drop or choose an image</strong>
+            <span>Ctrl+V works anywhere while this tab is open</span>
+          </label>
+          <div id="shot" hidden style="display:grid;gap:10px">
+            <div class="shot-view" id="shotView"><canvas id="shotCanvas"></canvas><svg id="quadSvg"></svg></div>
+            <p class="msg muted" id="shotHint"></p>
+            <div class="row">
+              <button id="findBoard">Find board</button>
+              <button class="primary" id="readBoard">Read position</button>
+              <button id="clearShot">Clear</button>
+            </div>
+          </div>
+        </div>
+
+        <div data-subpane="moves" hidden style="display:grid;gap:12px">
+          <label class="field" for="movesText">Paste moves, a PGN, or a FEN
+            <textarea id="movesText" rows="6" placeholder="1. e4 e5 2. Nf3 Nc6 3. Bb5 a6"></textarea>
+          </label>
+          <div class="row"><button class="primary" id="loadMoves">Load</button></div>
+          <p class="msg" id="movesMsg"></p>
+          <div id="movesPick" hidden style="display:grid;gap:8px">
+            <label class="field" for="movesSlider"><span id="movesPickLabel">Position after the last move</span>
+              <input type="range" id="movesSlider" min="0" max="0" value="0">
+            </label>
+            <div class="movelist" id="movesList"></div>
+          </div>
+        </div>
+
+        <div data-subpane="edit" hidden style="display:grid;gap:14px">
+          <div class="banner" id="readBanner" hidden>
+            <p id="readSummary"></p>
+            <div class="row"><button id="rotateRead">Rotate 180°</button><button id="learnRead">Teach it my fixes</button></div>
+          </div>
+          <div class="palette" id="palette" aria-label="Pieces"></div>
+          <p class="msg muted small">Tap a piece above, then tap squares. Or drag pieces on and off the board. Right-click removes.</p>
+          <fieldset><legend>Side to move</legend>
+            <div class="seg" id="stmSeg"><button data-stm="w" aria-selected="true">White</button><button data-stm="b" aria-selected="false">Black</button></div>
+          </fieldset>
+          <fieldset><legend>Castling still allowed</legend>
+            <div class="checks">
+              <label><input type="checkbox" id="cK"> White O-O</label>
+              <label><input type="checkbox" id="cQ"> White O-O-O</label>
+              <label><input type="checkbox" id="ck"> Black O-O</label>
+              <label><input type="checkbox" id="cq"> Black O-O-O</label>
+            </div>
+          </fieldset>
+          <label class="field" for="epSel">En passant capture available on
+            <select id="epSel"><option value="-">None</option></select>
+          </label>
+          <div class="row"><button id="startPos">Start position</button><button id="clearBoard">Empty board</button></div>
+          <label class="field" for="fenInput">FEN
+            <input type="text" id="fenInput" spellcheck="false" autocomplete="off">
+          </label>
+        </div>
+
+        <p class="msg" id="setupMsg" aria-live="polite"></p>
+        <div class="next">
+          <p>With this position:</p>
+          <div class="row">
+            <button class="primary" data-goto="play">Play from here</button>
+            <button data-goto="trace">How did we get here?</button>
+            <button data-goto="path">Use in A → B</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- PLAY -->
+    <div data-pane="play" hidden>
+      <div style="display:grid;gap:14px">
+        <h2>Play from the position</h2>
+        <div class="seg" id="oppSeg" aria-label="Opponent">
+          <button data-opp="engine" aria-selected="true">Against Stockfish</button>
+          <button data-opp="none" aria-selected="false">Both sides myself</button>
+        </div>
+        <div id="engineOpts" style="display:grid;gap:12px">
+          <div class="seg" id="colorSeg" aria-label="Your colour">
+            <button data-color="w" aria-selected="true">I'm White</button>
+            <button data-color="b" aria-selected="false">I'm Black</button>
+          </div>
+          <label class="field" for="level"><span>Stockfish strength: <output id="levelOut">1400</output></span>
+            <input type="range" id="level" min="0" max="7" step="1" value="3">
+          </label>
+        </div>
+        <div class="checks">
+          <label><input type="checkbox" id="evalOn" checked> Eval bar</label>
+          <label><input type="checkbox" id="arrowOn"> Best-move arrow</label>
+          <label><input type="checkbox" id="linesOn"> Engine lines</label>
+        </div>
+        <div class="row">
+          <button class="primary" id="newGame">Restart from set-up position</button>
+          <button id="hint">Hint</button>
+          <button id="takeback">Take back</button>
+        </div>
+        <p class="msg" id="playMsg" aria-live="polite"></p>
+        <div class="lines" id="engineLines" hidden></div>
+        <div class="movelist" id="playMoves"></div>
+        <div class="row"><button id="copyPgn">Copy PGN</button><button id="copyFen">Copy FEN</button></div>
+      </div>
+    </div>
+
+    <!-- TRACE -->
+    <div data-pane="trace" hidden>
+      <div style="display:grid;gap:14px">
+        <h2>How did we get here?</h2>
+        <p class="lede">Works backwards from the position to the starting setup and finds games that reach it, then grades each one with Stockfish.</p>
+        <div class="target" id="traceTarget"></div>
+        <div class="seg" id="traceMode" aria-label="Kind of games">
+          <button data-mode="both" aria-selected="true">Shortest + realistic</button>
+          <button data-mode="shortest" aria-selected="false">Shortest</button>
+          <button data-mode="realistic" aria-selected="false">Realistic</button>
+        </div>
+        <label class="field" for="traceTime">Search time
+          <select id="traceTime"><option value="10000">10 seconds</option><option value="30000" selected>30 seconds</option><option value="60000">1 minute</option><option value="180000">3 minutes</option></select>
+        </label>
+        <div class="row"><button class="primary" id="traceRun">Find games</button><button id="traceStop" hidden>Stop</button></div>
+        <div id="traceOut" style="display:grid;gap:14px"></div>
+      </div>
+    </div>
+
+    <!-- PATH -->
+    <div data-pane="path" hidden>
+      <div style="display:grid;gap:14px">
+        <h2>A → B</h2>
+        <p class="lede">Finds move sequences that take position A to position B, such as a middlegame to an endgame you know well. Your opponent won't cooperate in a real game, so your moves are marked.</p>
+        <div class="ab">
+          <div class="slot" id="slotA"><h3>A · from</h3><div class="mini-wrap"></div>
+            <div class="row"><button data-set="A">Use set-up position</button><button data-show="A">Show</button></div></div>
+          <div class="slot" id="slotB"><h3>B · to</h3><div class="mini-wrap"></div>
+            <div class="row"><button data-set="B">Use set-up position</button><button data-show="B">Show</button></div></div>
+        </div>
+        <div class="row"><button id="swapAB">Swap A and B</button></div>
+        <fieldset><legend>How closely B must match</legend>
+          <div class="seg" id="matchSeg">
+            <button data-match="exact" aria-selected="true">Exactly</button>
+            <button data-match="loose" aria-selected="false">Kings, pawns and material</button>
+          </div>
+        </fieldset>
+        <div class="checks"><label><input type="checkbox" id="ignoreStm"> Either side may be to move in B</label></div>
+        <div class="seg" id="sideSeg" aria-label="Your side">
+          <button data-side="w" aria-selected="true">I'm White</button>
+          <button data-side="b" aria-selected="false">I'm Black</button>
+        </div>
+        <div class="seg" id="pathMode" aria-label="Kind of paths">
+          <button data-mode="both" aria-selected="true">Shortest + realistic</button>
+          <button data-mode="shortest" aria-selected="false">Shortest</button>
+          <button data-mode="realistic" aria-selected="false">Realistic</button>
+        </div>
+        <label class="field" for="pathTime">Search time
+          <select id="pathTime"><option value="10000">10 seconds</option><option value="30000" selected>30 seconds</option><option value="60000">1 minute</option><option value="180000">3 minutes</option></select>
+        </label>
+        <div class="row"><button class="primary" id="pathRun">Find paths</button><button id="pathStop" hidden>Stop</button></div>
+        <div id="pathOut" style="display:grid;gap:14px"></div>
+      </div>
+    </div>
+  </section>
+</main>
+<div id="toast" role="status"></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

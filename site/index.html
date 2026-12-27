@@ -179,8 +179,9 @@
           <button data-mode="realistic" aria-selected="false">Realistic</button>
         </div>
         <label class="field" for="traceTime">Search time
-          <select id="traceTime"><option value="10000">10 seconds</option><option value="30000" selected>30 seconds</option><option value="60000">1 minute</option><option value="180000">3 minutes</option></select>
+          <input id="traceTime" type="text" value="30s" placeholder="e.g. 45s, 2m, 1.5 min" autocomplete="off" spellcheck="false">
         </label>
+        <p style="margin:0;font-size:13px;color:var(--muted)">Seconds if you only type a number. Between 5 seconds and 1 hour.</p>
         <div class="row"><button class="primary" id="traceRun">Find games</button><button id="traceStop" hidden>Stop</button></div>
         <div id="traceOut" style="display:grid;gap:14px"></div>
       </div>
@@ -215,8 +216,9 @@
           <button data-mode="realistic" aria-selected="false">Realistic</button>
         </div>
         <label class="field" for="pathTime">Search time
-          <select id="pathTime"><option value="10000">10 seconds</option><option value="30000" selected>30 seconds</option><option value="60000">1 minute</option><option value="180000">3 minutes</option></select>
+          <input id="pathTime" type="text" value="30s" placeholder="e.g. 45s, 2m, 1.5 min" autocomplete="off" spellcheck="false">
         </label>
+        <p style="margin:0;font-size:13px;color:var(--muted)">Seconds if you only type a number. Between 5 seconds and 1 hour.</p>
         <div class="row"><button class="primary" id="pathRun">Find paths</button><button id="pathStop" hidden>Stop</button></div>
         <div id="pathOut" style="display:grid;gap:14px"></div>
       </div>

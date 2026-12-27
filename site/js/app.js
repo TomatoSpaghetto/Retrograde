@@ -580,8 +580,15 @@ function renderPlay() {
   else status = `${turnName(inf.turn)} to move`;
   $('status').textContent = status;
   $('playMoves').innerHTML = moveListHtml(S.game.start, S.game.moves, S.game.ply);
-  const cur = $('playMoves').querySelector('.cur');
-  cur?.scrollIntoView({ block: 'nearest' });
+  // Scroll only the move list itself. scrollIntoView() would also scroll the page,
+  // which jumps the screen down whenever the list sits below the fold.
+  const box = $('playMoves');
+  const cur = box.querySelector('.cur');
+  if (cur) {
+    const b = box.getBoundingClientRect();
+    const c = cur.getBoundingClientRect();
+    if (c.top < b.top || c.bottom > b.bottom) box.scrollTop += c.top - b.top - (b.height - c.height) / 2;
+  }
 }
 
 function userMove(u) {

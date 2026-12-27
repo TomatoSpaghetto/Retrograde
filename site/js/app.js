@@ -765,6 +765,28 @@ function stopSearch(owner, { silent = false } = {}) {
   if (run && run.status === 'searching' && !silent) { run.status = 'stopped'; renderResults(owner); gradeRun(run); }
 }
 
+/** Parses a search time such as "45", "45s", "2m" or "1.5 min" into milliseconds, or null if it isn't one. */
+function parseSearchTime(text) {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?|m|min|mins|minutes?)?\s*$/i.exec(String(text));
+  if (!m) return null;
+  const unit = (m[2] || 's').toLowerCase();
+  const ms = Math.round(parseFloat(m[1]) * (unit.startsWith('m') ? 60000 : 1000));
+  return ms >= 5000 && ms <= 3600000 ? ms : null;
+}
+
+/** How many guided games to aim for at a given search time: 3 at 10 s, 6 at 30 s, 8 at 1 min, 12 at 3 min, then one more per extra minute. */
+function guidedCountFor(ms) {
+  const pts = [[10000, 3], [30000, 6], [60000, 8], [180000, 12]];
+  if (ms <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) {
+    if (ms <= pts[i][0]) {
+      const [t0, c0] = pts[i - 1], [t1, c1] = pts[i];
+      return Math.round(c0 + (c1 - c0) * (ms - t0) / (t1 - t0));
+    }
+  }
+  return Math.min(30, 12 + Math.floor((ms - 180000) / 60000));
+}
+
 async function runSearch(owner) {
   const isPath = owner === 'path';
   if (!FEAT.retro) { toast('The solver isn\'t in this build.'); return; }
@@ -774,11 +796,13 @@ async function runSearch(owner) {
   const ti = info(target);
   if (!ti.ok) { toast(ti.error); return; }
   if (start && !info(start).ok) { toast(info(start).error); return; }
+  const timeBox = $(isPath ? 'pathTime' : 'traceTime');
+  const time = parseSearchTime(timeBox.value);
+  if (time == null) { toast('Search time: type seconds (45), or add s or m (45s, 2m, 1.5 min). Between 5 seconds and 1 hour.'); return; }
   stopSearch(owner, { silent: true });
   grader.cancelAll();
   if (S.replay?.owner === owner) S.replay = null;
   const mode = isPath ? S.pathMode : S.traceMode;
-  const time = +$(isPath ? 'pathTime' : 'traceTime').value;
   const opts = isPath ? { ignore_side_to_move: S.ignoreStm, pieces_anywhere: S.match === 'loose' } : {};
   const run = {
     owner, start: start ? info(start).fen : START, target: ti.fen, mode, opts, time,
@@ -829,7 +853,7 @@ async function runGuided(run) {
     const lens = run.games.filter((g) => !g.kinds.has('yours')).map((g) => g.plies);
     base = lens.length ? Math.min(...lens) : run.reach.lower_bound_plies;
   }
-  const count = { 10000: 3, 30000: 6, 60000: 8, 180000: 12 }[run.time] || 6;
+  const count = guidedCountFor(run.time);
   const known = run.games.filter((g) => !g.kinds.has('yours')).sort((a, b) => a.plies - b.plies)[0];
   const gs = new GuidedSearch();
   S.guides[owner] = gs;

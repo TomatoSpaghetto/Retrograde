@@ -2,22 +2,47 @@
 
 A chess web app, written in Rust (compiled to WebAssembly) with a thin HTML/JS front end.
 
-- **Set up a position** from a screenshot (chess.com, lichess, other sites, books), a photo of a real board (beta), a move list / PGN / FEN (moves can be run together without spaces, as some sites copy them: `1.e4c52.Nf3e6`), by placing pieces on an editor board, or by **importing a game**: paste a chess.com or lichess game link (or a lichess study), or type a chess.com username to pick one of their recent games.
-- **Play on** from that position against Stockfish 19 (beginner levels, Elo 1400 to 3000, or full strength with the thinking time you choose), against **Maia**, a human-like bot that plays the moves lichess players rated 1100 to 1900 really play, or both sides yourself, with an eval bar, best-move arrow, up to five engine lines searched as deep as you like, hints, and lichess's cloud analysis and endgame tablebases. **Coach me** stops a move that throws away a lot before it's played (and says why, so you can take it back), and **Show threats** says what the opponent would do if it were their move again. Above the moves, the name of the opening (and variation) you're in updates with every move, and a checkmate is named by its pattern.
+- **Set up a position** from a screenshot (chess.com, lichess, other sites, books), a photo of a real board (beta), a move list / PGN / FEN (read leniently, see *Pasting moves* below), by placing pieces on an editor board, or by **importing a game**: paste a chess.com or lichess game link (or a lichess study), or type a chess.com username to pick one of their recent games.
+- **Play on** from that position against Stockfish 19 (beginner levels, Elo 1400 to 3000, or full strength with the thinking time you choose), against **Maia**, a human-like bot that plays the moves lichess players rated 1100 to 1900 really play, or both sides yourself, with an eval bar, best-move arrow, up to five engine lines searched as deep as you like, hints, and lichess's cloud analysis and endgame tablebases. **Coach me** turns on a coach that works like the review, move by move as you play: while you think it looks at the position and lists what matters (the opponent's threat, a loose piece on either side, "there's a way to win material here", a king that's exposed), with *Which piece?* to mark the piece to move and *Show the best lines* to see Stockfish's three best moves told in words. When you move, it labels the move with the same types as the review (best, great, brilliant, mistake…), says what it does and shows what Stockfish expects next; before a mistake is played it stops you, explains the problem with the opponent's best reply and the better move, and lets you take it back. It also explains each of the opponent's moves, says when one was a slip you can punish, and warns you of what it threatens. Every line it shows can be stepped through on the board. **Show threats** says what the opponent would do if it were their move again. Above the moves, the name of the opening (and variation) you're in updates with every move, and a checkmate is named by its pattern.
 - **Engine settings** (the Stockfish button at the top): the lite or the full NNUE network, threads, hash, analysis depth, and how deeply games are graded and searched.
-- **Review** a game (imported, pasted or played here): Stockfish grades every move the way lichess does, with each
-  side's accuracy, an evaluation graph, the better move and line for every slip, moves that were the only good
-  one, book moves, where the game turned, accuracy by opening / middlegame / endgame and, from the PGN's clocks,
-  the time each move took. Every slip says in words what went wrong (it hangs a piece, allows a fork or mate,
-  loses material a few moves later, misses a win, ignores the opponent's threat), and "Show threats" draws the
-  threat in any position. "Find a better move" lets you retry any slip, your mistakes can be kept as puzzles, and
-  positions where you were winning (or holding) but didn't finish the job are kept for Train.
+- **Review** a game (from Set up, from Play, or pasted straight into the Review tab): Stockfish labels every move
+  with the same move types as chess.com's Game Review: **brilliant**, **great**, **tricky**, **best**,
+  **excellent**, **good**, **book**, **inaccuracy**, **mistake**, **miss** and **blunder** (plus *forced* for the
+  only legal move), each with its own icon on the board and in the move list. The **report** opens with a one-line
+  summary of how the game went, the evaluation graph with the key moves marked, each side's accuracy, a table of
+  how many moves of each type each side played (click a number to jump to those moves), and an icon for how each
+  side handled the opening, middlegame and endgame. **Move by move** steps through the game with a card for each
+  move ("14… e5 is a mistake") that explains it in depth:
+  * what the move does: develops, takes space, attacks, forks, pins, skewers, uncovers an attack, blocks a check,
+    defends or guards a piece, gets a piece out of danger, makes luft, takes a square from an enemy piece, opens a
+    file, creates a passed pawn, loosens the king, or leaves something hanging;
+  * why it works or doesn't: for a mistake, the concrete problem (it hangs the knight, allows a fork, gives up d5
+    for good and the knight settles there…), how the opponent makes the most of it, and the better move; for a
+    great move, what goes wrong after the next best; for a brilliant move, what happens if the sacrifice is taken;
+    for a tricky move, the trap and the one good answer; for a book move, what the masters play here and how often;
+  * Stockfish's lines, told in words: each line is walked move by move, naming the exchanges ("after 25. Bxf5+
+    exf5 26. Qxf5+, White has given a bishop for two pawns"), forks, pins, sacrifices, runs of checks, promotions,
+    mates and piece manoeuvres, then what the line comes to in material and evaluation, and what the position
+    looks like at its end. Click any move in a line to see it on the board and step through it with the arrow keys;
+  * on request, Stockfish's three best moves in the position, each with its line told the same way, and notes on
+    the position after the move (loose pieces, king safety, passed pawns, pins, structure).
+
+  *Show the best move*, *Retry* and buttons that jump between key moves sit under the card. Settings choose whose
+  key moves to stop at, the board icon, the best-move arrow, and icons on every move or key moves only. Retried
+  mistakes you fix raise an "accuracy with your retries" figure, like chess.com's. "Show threats" draws the
+  threat in any position. Your mistakes can be kept as puzzles, positions where you were winning (or holding) but didn't
+  finish the job are kept for Train, and from the PGN's clocks the review charts the time each move took.
+  If you play a new game, or load or paste one, the Review tab switches to it; a review of an older game is marked
+  as such, with a button to review the new one.
   As you step through the moves, the review names the opening and variation reached, the way chess.com's analysis
   does (`B43 · Sicilian Defense: Kan Variation, Knight Variation`, with "out of the named lines since …" once
   the game leaves them); the summary gives the deepest one the game reached. Positions are matched, not move
   orders, so a transposition gets its proper name. Checkmates are named by pattern, both the one that ended the
   game ("Black won with a smothered mate (7… Nf3#)") and the ones in the explanations ("This allows Anastasia's
   mate in 2: …"), with a link to practise that pattern.
+- **Copy moves**: Play, Set up, Review and the search results each have a button that copies the moves in order
+  as plain numbered text (`1. e4 e5 2. Nf3 Nc6`), with the starting FEN on the line before when the game didn't
+  start from the usual position.
 - **Puzzles** from lichess's full database of 6 million (read on demand, nothing stored in this site): rated
   puzzles at your own puzzle rating (Glicko-2, kept in the browser), 24 themes, Rush against the clock, and
   **My mistakes**: positions from your reviewed games, brought back by spaced repetition, **Streak** (puzzles get
@@ -46,20 +71,69 @@ A chess web app, written in Rust (compiled to WebAssembly) with a thin HTML/JS f
 - **How did we get here?** Works backwards to the starting position: checks whether the position is reachable at all (and says why not), finds the shortest games that reach it (proving they're shortest where it can, and counting *every* shortest game and how many different plans they boil down to), plus realistic games and master games, all graded by Stockfish and sortable by grade. Signed in to lichess, rated lichess games between players rated 2200+ that reached the position are searched too.
 - **A → B** finds move sequences from one position to another, for example from a middlegame to an endgame you know. B can be matched exactly or by kings, pawns and material only. Your moves are highlighted.
 
+### How moves are labelled
+
+chess.com describes its move types but doesn't publish the exact rules, so these follow its descriptions, using
+the expected points (the winning chances from the side to move, the same curve lichess uses) lost by each move:
+
+* **Best** is Stockfish's first choice; **excellent** loses up to 0.02 expected points, **good** up to 0.05,
+  an **inaccuracy** up to 0.10, a **mistake** up to 0.20 and a **blunder** more than that (chess.com's bands).
+* **Book**: a move from the masters' book, or one that reaches a named opening position, that loses little.
+* **Brilliant**: a sound piece sacrifice. After the move, one of your pieces (not a pawn) can be taken and you
+  come out behind on the exchange; the move is still among the best (good or better); you aren't worse after it;
+  and you weren't already completely winning without it. A piece that was already hanging before a quiet move
+  doesn't count: leaving it hanging isn't a sacrifice. Like chess.com, the test is more generous for newer
+  players when the game records ratings: under 1200, a sacrifice that is nearly the best move (up to 0.065
+  expected points lost) still counts; from 2000 up, the sacrifice must give up at least two points of material,
+  and the next best move must not already leave you clearly winning (90% or more).
+* **Great**: the best move when the next best is much worse, or when it is the only move that keeps you winning,
+  level, or in the game. Obvious moves don't count: taking a piece that was left hanging, a recapture, or one of
+  at most three ways out of check.
+* **Miss**: the opponent had just slipped and given you a winning position, and your move gives at least half of
+  it back, so you're no longer winning. If the move also leaves you well below where you stood before the slip,
+  it's a blunder instead.
+* **Tricky**: not the best move, but a sacrifice or threat that leaves the opponent only one good answer.
+
+Tested on a public benchmark of 100 chess.com games with a brilliant move (rated 428 to 3097): reviewed at the
+Quick depth, the brilliant move was found at the right ply in 79 of them, and 4.6 of every 1,000 other moves were
+called brilliant too; at the Standard depth, 79 and 4.2 (before the rating rules: 76 and 5.4 at Quick). Accuracy
+is still lichess's formula, which needs no rating.
+
+### Pasting moves
+
+The move reader (Rust) is lenient. It reads numbered or unnumbered moves, one per line or run together without
+spaces (`1.e4c52.Nf3e6`), with clock times, evaluations, glyphs, comments, `[%clk]` tags and words such as
+"Book" or "Best" mixed in; long algebraic and UCI (`e2-e4`, `Ng1-f3`, `e2e4`), lower-case piece letters, figurines,
+other languages' piece letters (German, Dutch, French, Spanish, Italian, Polish, Czech), a missing or extra `x`,
+`0-0`, `OO` and `o-o`, and promotions written `e8Q`, `e8=Q` or `e8(Q)`. Move numbers are checked against the moves,
+and ignored if they don't fit. A token it can't read is skipped when the moves after it still make sense (it
+says what it skipped); otherwise it stops there and keeps everything before.
+
+Some sites draw piece letters as icons, so a copied move list can lose them (`2. f3 c6 3. b5` for
+`2. Nf3 Nc6 3. Bb5`). The reader notices, and matches each move to the pieces that could make it, keeping a few
+hundred readings alive at once and preferring natural moves (developing, not hanging pieces, matching the `+` and
+`#` marks). On 100 real games with every letter removed, 98.3% of the moves came back right; a move with two
+possible pieces at the very end of a list can still be guessed wrong, and the review says so.
+
 ## Layout
 
 ```
 crates/
   retro/    proof-game solver, reachability checks, A→B search (pure Rust, tested natively)
   vision/   board detection + piece recognition for screenshots and photos (pure Rust)
-  web/      wasm-bindgen bindings: legal moves, PGN/FEN parsing, solver and reader entry points
+  web/      wasm-bindgen bindings: legal moves, PGN/FEN parsing and the lenient move reader, solver and reader entry points
 site/
   index.html, css/, js/          the front end (no framework, no bundler)
   js/engine.js                   Stockfish in Web Workers: builds, threads, UCI, strength levels
   js/settings.js                 engine settings, kept in the browser
   js/cloud.js                    lichess cloud evaluations and endgame tablebases
   js/imports.js                  games from chess.com and lichess links and usernames
-  js/review.js                   game review (grading, graphs, retry, reasons, threats, mistakes to puzzles)
+  js/review.js                   game review (report, move by move, graphs, retry, reasons, threats, mistakes to puzzles)
+  js/classify.js                 the move types (brilliant to blunder) and the sacrifice test
+  js/explain.js                  what a move does, Stockfish's lines told in words, notes on a position
+  js/coach.js                    the Play tab's coach
+  js/class-icons.js              the move-type icons
+  js/movetext.js                 numbered move text for the copy buttons
   js/motifs.js                   why a move was a mistake, in words (hangs, fork, mate, material, threat)
   js/threats.js                  what the opponent threatens (a null-move search)
   js/chess-util.js               small board helpers shared by the two above
@@ -302,8 +376,14 @@ games are cached in `tests/search/out/solver-cache.json`, so a re-run spends its
 a better move found and a mistake kept and solved as a puzzle), rated, themed and Rush puzzles (a miss
 included), lessons (a slip, a take-back, a win, a draw held, a pattern lesson's puzzles), and Progress for a
 chess.com player. `node training.mjs [username] [game id] [review|puzzles|lessons|progress …]`; about 35 seconds.
-`training2.mjs` does the same for the newer features, seven browsers at once: coach mode warning before Nxe5 and
-taking it back, threats, Maia answering 1.e4, a blunder explained in words, all eight drills, Streak and a
+`training2.mjs` does the same for the newer features, eight browsers at once: coach mode warning before Nxe5
+(naming the blunder, the opponent's best reply and the better move) and taking it back, stepping through the
+coach's lines on the board, its verdict after a good move, its notes on the opponent's reply, *Which piece?* and
+Stockfish's best lines (three different moves), threats, Maia answering 1.e4, a blunder explained in words with
+its lines (and the top three lines filled in on request), clicking into a line and stepping through it, the
+report's move-type table,
+the review switching to a newly played game, moves copied from Play, Set up and Review, a pasted move list with
+its piece letters missing read and reviewed, key-move stepping and the move-list setting, all eight drills, Streak and a
 Woodpecker set of 50, a convert-the-win position, the opening trainer, and the lichess sign-in round trip
 against a stand-in lichess (no account needed). Puppeteer's request interception stalls Web Workers now and
 then, so the tests intercept chess.com only before an engine starts.

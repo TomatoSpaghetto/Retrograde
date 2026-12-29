@@ -316,7 +316,7 @@ export class Engine {
       if (gen !== this.gen) return gone;
       if (my !== this.seq && !limits.keep) return { best: null, lines: [], skipped: true };
       const whiteToMove = limits.relative ? true : (fen.split(' ')[1] || 'w') === 'w';
-      const lines = [];
+      const lines = [], exact = new Map();
       this.busy = true;
       this.stopped = false;
       this.send(`position fen ${fen}`);
@@ -331,14 +331,29 @@ export class Engine {
       const done = await this.waitFor((l) => l.startsWith('bestmove'), () => this.send(cmd), (l) => {
         if (!l.startsWith('info') || !l.includes(' score ') || !(l.includes(' pv ') || l.includes(' depth 0 '))) return;
         const info = parseInfo(l, whiteToMove);
-        if (info.bound) return;
-        lines[(info.multipv || 1) - 1] = info;
+        const at = (info.multipv || 1) - 1, mv = info.pv?.[0];
+        if (info.bound) {
+          const known = mv && exact.get(mv);
+          if (known) lines[at] = { ...known, multipv: info.multipv || 1 };
+          else if (lines[at]?.pv?.[0] !== mv) lines[at] = info;
+          return;
+        }
+        if (mv) exact.set(mv, info);
+        lines[at] = info;
         onInfo?.(info, lines);
       });
       this.busy = false;
       if (gen !== this.gen) return gone;
       const best = done.split(' ')[1];
-      return { best: best && best !== '(none)' ? best : null, lines: lines.filter(Boolean), stopped: this.stopped };
+      const seen = new Set();
+      const out = lines.filter((x) => {
+        if (!x) return false;
+        const mv = x.pv?.[0];
+        if (mv && seen.has(mv)) return false;
+        if (mv) seen.add(mv);
+        return true;
+      });
+      return { best: best && best !== '(none)' ? best : null, lines: out, stopped: this.stopped };
     };
     const p = this.queue.then(run, run);
     this.queue = p.catch(() => {});

@@ -18,6 +18,9 @@ import { addMistakeCards, lessonProgress } from './puzzles.js';
 import { threatOf } from './threats.js';
 import { loadOpeningNames, openingTrail, openingText } from './opening-names.js';
 import { mateName } from './mates.js';
+import { copyableMoves, isStandardStart } from './movetext.js';
+import { createCoach, ERRORS as MOVE_ERRORS } from './coach.js';
+import { sanLine } from './explain.js';
 import { lineOf, compareMove } from './judge.js';
 import { explainSlip } from './motifs.js';
 import { maiaMove, MAIA_LEVELS } from './maia.js';
@@ -52,7 +55,7 @@ const S = {
   opp: 'engine', userColor: 'w', level: 3, think: 0, evalOn: true, arrowOn: false, linesOn: false,
   cloud: null, download: null, importPending: null, importList: null,
   thinking: false, playGen: 0, hint: null,
-  threatOn: false, coachOn: false, coach: null, coachSaid: null, threat: null, maiaElo: 1500,
+  threatOn: false, coachOn: false, coach: null, threat: null, maiaElo: 1500,
   A: null, B: null, pathShow: 'B', side: 'w', match: 'exact', ignoreStm: false,
   traceMode: 'both', pathMode: 'both',
   orientation: 'white',
@@ -125,6 +128,11 @@ function toast(msg) {
   toast.t = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
+function copyMoves(start, sans) {
+  if (!sans?.length) { toast('No moves to copy yet'); return; }
+  copyText(copyableMoves(start, sans), isStandardStart(start) ? 'Moves' : 'Moves (with the starting position)');
+}
+
 async function copyText(text, what) {
   try { await navigator.clipboard.writeText(text); toast(`${what} copied`); return; } catch {}
   const ta = document.createElement('textarea');
@@ -143,7 +151,7 @@ function setSeg(segId, attr, value) {
 const TABS = ['setup', 'play', 'review', 'puzzles', 'lessons', 'progress', 'trace', 'path'];
 const OWN_ORIENT = new Set(['review', 'puzzles', 'lessons']);
 const orientationFor = (t) => (OWN_ORIENT.has(t) ? S.orient[t] || S.orientation : S.orientation);
-let review = null, trainer = null, lessons = null, progress = null;
+let review = null, trainer = null, lessons = null, progress = null, coach = null;
 
 function setTab(t, { push = true } = {}) {
   if (!TABS.includes(t)) t = 'setup';
@@ -156,7 +164,7 @@ function setTab(t, { push = true } = {}) {
   if (t === 'trace' || t === 'path') loadBook();
   if (t === 'trace') renderTraceTarget();
   if (t === 'path') renderSlots();
-  if (t === 'play') { renderCoach(); updateThreat(); }
+  if (t === 'play') { renderCoach(); updateThreat(); coachAfterMove(); }
   if (t === 'review') review?.onShow();
   if (t === 'puzzles') trainer?.onShow();
   if (t === 'lessons') lessons?.onShow();
@@ -344,6 +352,7 @@ function loadMoves() {
   const r = JSON.parse(W.parse_game(text));
   if (!r.ok) { msg.className = 'msg bad'; msg.textContent = r.error; return; }
   S.loaded = { start_fen: r.start_fen, moves: r.moves, pick: r.moves.length, meta: null, pgn: text, headers: r.headers || {} };
+  S.loadedAt = Date.now();
   const n = r.moves.length;
   msg.className = 'msg ' + (r.error ? 'warn' : 'good');
   msg.textContent = (n ? `Loaded ${n} move${n === 1 ? '' : 's'}.` : 'Loaded the position.') + (r.error ? ' ' + r.error : '') + (r.warnings?.length ? ' ' + r.warnings.join(' ') : '');
@@ -440,6 +449,7 @@ function restoreLoaded(text, meta) {
   if (!r.ok || !r.moves.length) return;
   const at = r.moves.findIndex((m) => fenKey(m.fen) === fenKey(S.setupFen));
   S.loaded = { start_fen: r.start_fen, moves: r.moves, pick: at >= 0 ? at + 1 : r.moves.length, meta: meta || null, pgn: text, headers: r.headers || {} };
+  S.loadedAt = Date.now();
   $('movesPick').hidden = false;
   $('movesSlider').max = r.moves.length;
   $('movesSlider').value = S.loaded.pick;
@@ -648,16 +658,31 @@ async function learnReading() {
   toast('Learned from your fixes. The next read of this style should be better.');
 }
 
+function setupHistory() {
+  const L = S.loaded;
+  if (!L?.moves?.length) return null;
+  const at = Math.max(0, Math.min(L.pick ?? L.moves.length, L.moves.length));
+  const fen = at ? L.moves[at - 1].fen : L.start_fen;
+  return fenKey(fen) === fenKey(S.setupFen) ? { start: L.start_fen, moves: L.moves.slice(0, at) } : null;
+}
+
+function newGameFromSetup() {
+  const h = setupHistory();
+  if (h) newGame(h.start, h.moves);
+  else newGame();
+}
+
 function newGame(start = S.setupFen, moves = []) {
   const inf = info(start);
   if (!inf.ok) { toast(inf.error); return; }
+  coach?.reset();
   S.playGen++;
   bot.stop();
   S.thinking = false;
   S.hint = null;
   S.game = { start: inf.fen, moves: moves.slice(), ply: moves.length };
+  S.gameAt = Date.now();
   S.coach = null;
-  S.coachSaid = null;
   S.threat = null;
   if (vsBot()) S.orientation = S.userColor === 'w' ? 'white' : 'black';
   $('playMsg').textContent = '';
@@ -686,11 +711,22 @@ function renderPlay() {
   const over = gameOver(fen);
   board.mode = 'play';
   board.setMarks({});
+  const pk = S.coachOn ? coach?.C.peek : null;
+  if (pk) {
+    const m = pk.line[pk.k], nx = pk.line[pk.k + 1];
+    board.setFen(m.fen, { lastMove: [m.u.slice(0, 2), m.u.slice(2, 4)], check: info(m.fen).check });
+    board.setLegal(null);
+    board.setArrows(nx ? [{ from: nx.u.slice(0, 2), to: nx.u.slice(2, 4), cls: 'a-main', opacity: 0.55 }] : []);
+    $('navs').hidden = false;
+    $('status').textContent = `Line: ${sanLine(pk.fen, pk.line, pk.k + 1)}`;
+    return;
+  }
   if (S.coach && S.coach.fen === fen) {
     const c = S.coach;
+    const reply = c.v?.reply?.moves?.[0]?.u;
     board.setFen(c.after, { lastMove: [c.u.slice(0, 2), c.u.slice(2, 4)], check: info(c.after).check });
     board.setLegal(null);
-    board.setArrows(c.state === 'warn' && c.reply?.[0] ? [{ from: c.reply[0].slice(0, 2), to: c.reply[0].slice(2, 4), cls: 'a-threat' }] : []);
+    board.setArrows(c.state === 'warn' && reply ? [{ from: reply.slice(0, 2), to: reply.slice(2, 4), cls: 'a-threat' }] : []);
     $('navs').hidden = false;
     $('status').textContent = c.state === 'warn' ? 'Coach: are you sure?' : 'Coach is looking…';
     return;
@@ -704,7 +740,9 @@ function renderPlay() {
   if (bestMove) arrows.push({ from: bestMove.slice(0, 2), to: bestMove.slice(2, 4), cls: 'a-main', opacity: 0.8 });
   const th = S.threatOn && S.threat?.fen === fen ? S.threat.t : null;
   if (th?.significant) arrows.push({ from: th.u.slice(0, 2), to: th.u.slice(2, 4), cls: 'a-threat' });
+  if (S.coachOn && coach?.C.reveal === fen) { const b = coach.bestMove(fen); if (b) arrows.push({ from: b.slice(0, 2), to: b.slice(2, 4), cls: 'a-hint' }); }
   board.setArrows(arrows);
+  if (S.coachOn && coach?.C.nudge === fen && coach.C.reveal !== fen) { const b = coach.bestMove(fen); if (b) board.setMarks({ [b.slice(0, 2)]: 'hint' }); }
   $('navs').hidden = false;
   let status;
   if (over) status = over;
@@ -727,8 +765,15 @@ function renderPlay() {
 }
 
 function userMove(u) {
-  if (S.coachOn && vsBot()) { coachMove(u); return; }
+  if (S.coachOn) { coachMove(u); return; }
   commitUserMove(u);
+}
+
+function lastMoveInfo() {
+  if (!S.game || S.game.ply === 0) return null;
+  const m = S.game.moves[S.game.ply - 1];
+  const fen = S.game.ply >= 2 ? S.game.moves[S.game.ply - 2].fen : S.game.start;
+  return { fen, u: m.u, captured: /x/.test(m.s) };
 }
 
 function commitUserMove(u) {
@@ -736,6 +781,7 @@ function commitUserMove(u) {
   if (!r.ok) return;
   S.game.moves.length = S.game.ply;
   S.game.moves.push({ u, s: r.san, fen: r.fen });
+  S.gameAt = Date.now();
   S.game.ply++;
   S.hint = null;
   render();
@@ -750,28 +796,21 @@ async function coachMove(u) {
   if (!r.ok) return;
   const check = { fen, u, san: r.san, after: r.fen, state: 'checking' };
   S.coach = check;
-  S.coachSaid = null;
+  coach.C.peek = null;
   renderCoach();
   render();
   try {
-    let best = null, bestPv = [];
-    const a = S.analysis;
-    if (a?.fen === fen && (a.info?.depth || 0) >= 14 && a.ev && (a.ev.cp != null || a.ev.mate != null)) { best = toMover(a.ev, fen); bestPv = a.lines?.[0]?.pv || []; }
-    if (!best) { const l = await lineOf(fen, { nodes: 200000 }); best = l.score; bestPv = l.pv; }
-    const c = await compareMove({ after: r.fen, overAfter: info(r.fen).outcome, best, nodes: 200000 });
+    const book = await loadBook().catch(() => null);
+    const v = await coach.classify(fen, u, { prev: lastMoveInfo(), book, names: S.openingNames, prevLoss: coach.C.them?.verdict?.drop || 0 });
     if (S.coach !== check) return;
-    const bestSan = bestPv[0] && bestPv[0] !== u ? replay(fen, [bestPv[0]])[0]?.s : null;
-    if (c.drop >= 0.12) {
-      Object.assign(check, {
-        state: 'warn', drop: c.drop, reply: c.reply, bestSan,
-        why: explainSlip({ fen, move: u, san: r.san, before: best, after: c.score, best: bestPv, reply: c.reply, replay }),
-      });
+    if (vsBot() && MOVE_ERRORS.has(v.kind) && v.drop >= 0.12) {
+      Object.assign(check, { state: 'warn', v });
       renderCoach();
       render();
       return;
     }
     S.coach = null;
-    S.coachSaid = { text: c.drop < 0.03 ? `${r.san}: good move.` : `${r.san} is fine${bestSan ? `; ${bestSan} was a little better` : ''}.` };
+    coach.C.verdict = v;
     commitUserMove(u);
     renderCoach();
   } catch {
@@ -782,18 +821,35 @@ async function coachMove(u) {
   }
 }
 
+function coachState() {
+  const fen = gameFen();
+  const inf = info(fen);
+  const both = !vsBot();
+  const me = both ? inf.turn : S.userColor;
+  const myTurn = !gameOver(fen) && !S.thinking && (both || inf.turn === S.userColor);
+  const lm = lastMoveInfo();
+  return { pending: S.coach, fen, me, myTurn, both, prev: lm ? { fen: lm.fen, u: lm.u } : null };
+}
+
 function renderCoach() {
   const box = $('coachBox');
-  const c = S.coach;
-  if (S.tab !== 'play' || (!c && !S.coachSaid) || !S.coachOn) { box.hidden = true; return; }
+  if (S.tab !== 'play' || !S.coachOn || !S.game) { box.hidden = true; return; }
   box.hidden = false;
-  box.className = 'coach' + (c?.state === 'warn' ? ' warn' : '');
-  if (c?.state === 'checking') box.innerHTML = `<p class="muted">Coach: looking at ${esc(c.san)}…</p>`;
-  else if (c?.state === 'warn') {
-    box.innerHTML = `<p><b>Are you sure about ${esc(c.san)}?</b> ${esc(c.why?.text || '')}</p>
-      <p class="muted small">Your winning chances would drop by about ${Math.round(c.drop * 50)} points${c.bestSan ? `; ${esc(c.bestSan)} is better` : ''}.</p>
-      <div class="row"><button data-coach="back" class="primary">Take it back</button><button data-coach="play">Play it anyway</button></div>`;
-  } else box.innerHTML = `<p class="muted">Coach: ${esc(S.coachSaid.text)}</p>`;
+  const st = coachState();
+  box.className = 'coach' + (S.coach?.state === 'warn' ? ' warn' : '');
+  box.innerHTML = coach.html(st);
+}
+
+function coachAfterMove() {
+  if (!S.coachOn || S.tab !== 'play' || !S.game) return;
+  const st = coachState();
+  if (st.myTurn) coach.prepare(st.fen);
+}
+
+function coachOpponentMoved(fenBefore, u, fenAfter) {
+  if (!S.coachOn) return;
+  const prevUser = S.game.ply >= 2 ? { fen: S.game.ply >= 3 ? S.game.moves[S.game.ply - 3].fen : S.game.start, u: S.game.moves[S.game.ply - 2].u, captured: /x/.test(S.game.moves[S.game.ply - 2].s) } : null;
+  loadBook().catch(() => null).then((book) => coach.opponentMoved(fenBefore, u, fenAfter, { prev: prevUser, book, names: S.openingNames, prevLoss: coach.C.verdict?.drop || 0 }));
 }
 
 async function updateThreat() {
@@ -828,6 +884,8 @@ function afterMove() {
   if (vsBot() && !gameOver(fen) && inf.turn !== S.userColor && S.game.ply === S.game.moves.length) engineMove();
   analyze();
   updateThreat();
+  coachAfterMove();
+  renderCoach();
 }
 
 function engineMove() {
@@ -845,10 +903,13 @@ function engineMove() {
     if (!res.ok) { render(); return; }
     S.game.moves.length = S.game.ply;
     S.game.moves.push({ u: r.best, s: res.san, fen: res.fen });
+    S.gameAt = Date.now();
     S.game.ply++;
+    coachOpponentMoved(fen, r.best, res.fen);
     render();
     analyze();
     updateThreat();
+    coachAfterMove();
   }).catch((err) => {
     S.thinking = false;
     $('playMsg').className = 'msg bad';
@@ -871,10 +932,13 @@ async function maiaPlay() {
     if (!res?.ok) { render(); return; }
     S.game.moves.length = S.game.ply;
     S.game.moves.push({ u: r.move, s: res.san, fen: res.fen });
+    S.gameAt = Date.now();
     S.game.ply++;
+    coachOpponentMoved(fen, r.move, res.fen);
     render();
     analyze();
     updateThreat();
+    coachAfterMove();
   } catch (err) {
     if (gen !== S.playGen) return;
     S.thinking = false;
@@ -885,7 +949,8 @@ async function maiaPlay() {
 }
 
 function takeback() {
-  if (S.coach) { S.coach = null; S.coachSaid = null; renderCoach(); render(); return; }
+  if (S.coach) { S.coach = null; renderCoach(); render(); return; }
+  coach.reset();
   if (!S.game || !S.game.moves.length) return;
   S.playGen++;
   bot.stop();
@@ -896,6 +961,7 @@ function takeback() {
     n = turnAtEnd === S.userColor ? 2 : 1;
   }
   S.game.moves.length = Math.max(0, S.game.ply - n);
+  S.gameAt = Date.now();
   S.game.ply = S.game.moves.length;
   render();
   afterMove();
@@ -1629,7 +1695,7 @@ function renderResults(owner) {
       html += `<li class="game${active ? ' active' : ''}" data-gid="${g.gid}">
         <div class="g-head">${tags.join('')}<span class="g-len">${plyText(g.plies)}</span>${grade}</div>${who}
         <p class="g-moves">${sanHtml(run.start, g.san, isPath ? run.side : null)}</p>
-        <div class="row"><button data-act="replay">${active ? 'Replaying' : 'Replay'}</button><button data-act="pgn">Copy PGN</button><button data-act="play">Play it out</button></div>
+        <div class="row"><button data-act="replay">${active ? 'Replaying' : 'Replay'}</button><button data-act="moves">Copy moves</button><button data-act="pgn">Copy PGN</button><button data-act="play">Play it out</button></div>
       </li>`;
     }
     html += `</ol>`;
@@ -1651,6 +1717,8 @@ function onResultsClick(owner, e) {
     S.replay = { owner, gid, ply: g.plies };
     render();
     renderResults(owner);
+  } else if (act.dataset.act === 'moves') {
+    copyMoves(run.start, g.san);
   } else if (act.dataset.act === 'pgn') {
     copyText(W.to_pgn(run.start, JSON.stringify(g.uci), owner === 'path' ? 'Retrograde A to B' : 'Retrograde proof game'), 'PGN');
   } else if (act.dataset.act === 'play') {
@@ -1708,6 +1776,7 @@ function renderSlots() {
 
 function nav(where) {
   if (S.tab === 'review' && review.nav(where)) return;
+  if (S.tab === 'play' && S.coachOn && coach?.C.peek && coach.peekNav(where)) return;
   if (S.tab === 'puzzles' && trainer.nav(where)) return;
   if (S.tab === 'lessons' && lessons.nav(where)) return;
   if (S.replay && S.replay.owner === S.tab) {
@@ -1742,7 +1811,7 @@ function snapshotState() {
     opp: S.opp, userColor: S.userColor, level: S.level, levels: 2, think: S.think, evalOn: S.evalOn, arrowOn: S.arrowOn, linesOn: S.linesOn,
     threatOn: S.threatOn, coachOn: S.coachOn, maiaElo: S.maiaElo,
     A: S.A, B: S.B, side: S.side, match: S.match, ignoreStm: S.ignoreStm, traceMode: S.traceMode, pathMode: S.pathMode,
-    movesText: $('movesText').value, loadedMeta: S.loaded?.meta || null,
+    movesText: $('movesText').value, loadedMeta: S.loaded?.meta || null, gameAt: S.gameAt || 0, loadedAt: S.loadedAt || 0,
   };
 }
 let snapTimer = null;
@@ -1777,11 +1846,15 @@ function trainingContext(tab) {
     $, $$, esc, board, info, destsOf, replay, store, toast, setSeg, setTab, render,
     apply: (fen, u) => JSON.parse(W.apply_uci(fen, u)),
     parseMoves: (text) => { const r = JSON.parse(W.parse_game(text)); return r.ok && !r.error ? r : null; },
+    parseGame: (text) => JSON.parse(W.parse_game(text)),
+    looksLikeLink: (text) => looksLikeGameLink(text),
+    importLink: (text) => { setTab('setup'); setSetupSub('moves'); $('importBox').value = text.trim(); runImport(text.trim()); },
+    copyMoves,
     status: (t) => { $('status').textContent = t; },
     showNavs: () => { $('navs').hidden = false; },
     setOrientation: (o) => { S.orient[tab] = o; },
     startFen: START, setupFen: () => S.setupFen,
-    loadedGame: () => S.loaded, playGame: () => S.game,
+    loadedGame: () => S.loaded, playGame: () => S.game, loadedAt: () => S.loadedAt || 0, playAt: () => S.gameAt || 0,
     engineSettings, autoEngines: autoSearchEngines, loadBook,
     myNames, rememberName,
     playFrom: (start, moves) => playFrom(start, moves, { both: S.tab === 'puzzles' }),
@@ -1888,7 +1961,7 @@ function bindUi() {
   for (const b of $$('[data-goto]')) b.addEventListener('click', () => {
     if (!validateSetup()) return;
     const t = b.dataset.goto;
-    if (t === 'play') { setTab('play'); newGame(); }
+    if (t === 'play') { setTab('play'); newGameFromSetup(); }
     else if (t === 'review') { setTab('review'); review.reviewNow('loaded'); }
     else if (t === 'path') {
       if (!S.A) S.A = info(S.setupFen).fen; else S.B = info(S.setupFen).fen;
@@ -1926,18 +1999,34 @@ function bindUi() {
     $(id).addEventListener('change', (e) => { S[key] = e.target.checked; if (S.analysis) S.analysis.running = false; analyst.stop(); render(); analyze(); });
   }
   $('threatOn').addEventListener('change', (e) => { S.threatOn = e.target.checked; S.threat = null; updateThreat(); render(); snapshot(); });
-  $('coachOn').addEventListener('change', (e) => { S.coachOn = e.target.checked; S.coach = null; S.coachSaid = null; renderCoach(); render(); snapshot(); });
+  $('coachOn').addEventListener('change', (e) => { S.coachOn = e.target.checked; S.coach = null; coach.C.peek = null; renderCoach(); render(); snapshot(); coachAfterMove(); });
+  $('coachBox').addEventListener('toggle', (e) => { if (e.target.matches?.('.co-more')) coach.C.moreOpen = e.target.open; }, true);
   $('coachBox').addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-cl]');
+    if (chip) {
+      const [id, k] = chip.dataset.cl.split(':').map(Number);
+      const nar = coach.lineById(id);
+      if (nar) coach.peekStart(nar, k);
+      return;
+    }
     const b = e.target.closest('[data-coach]');
+    if (b && ['pprev', 'pnext', 'unpeek', 'reveal', 'nudge'].includes(b.dataset.coach)) {
+      const a = b.dataset.coach;
+      if (a === 'unpeek') { coach.C.peek = null; renderCoach(); render(); }
+      else if (a === 'nudge') { const f = gameFen(); coach.C.nudge = coach.C.nudge === f ? null : f; renderCoach(); render(); }
+      else if (a === 'reveal') { const f = gameFen(); coach.C.reveal = coach.C.reveal === f ? null : f; renderCoach(); render(); }
+      else coach.peekNav(a === 'pprev' ? 'prev' : 'next');
+      return;
+    }
     const c = S.coach;
     if (!b || !c) return;
     S.coach = null;
-    if (b.dataset.coach === 'play') { S.coachSaid = { text: `you played ${c.san} anyway.` }; commitUserMove(c.u); }
-    else S.coachSaid = { text: `took back ${c.san}. Your move.` };
+    if (b.dataset.coach === 'play') { coach.C.verdict = c.v || null; commitUserMove(c.u); }
+    else toast(`Took back ${c.san}`);
     renderCoach();
     render();
   });
-  $('newGame').addEventListener('click', () => newGame());
+  $('newGame').addEventListener('click', () => newGameFromSetup());
   $('takeback').addEventListener('click', takeback);
   $('hint').addEventListener('click', hint);
   $('playMoves').addEventListener('click', (e) => {
@@ -1947,6 +2036,8 @@ function bindUi() {
     S.playGen++; bot.stop(); S.thinking = false;
     render(); analyze();
   });
+  $('copyMoves').addEventListener('click', () => copyMoves(S.game?.start, S.game?.moves.map((m) => m.s)));
+  $('copyLoadedMoves').addEventListener('click', () => copyMoves(S.loaded?.start_fen, S.loaded?.moves.map((m) => m.s)));
   $('copyPgn').addEventListener('click', () => S.game && copyText(W.to_pgn(S.game.start, JSON.stringify(S.game.moves.map((m) => m.u)), 'Retrograde game'), 'PGN'));
   $('copyFen').addEventListener('click', () => S.game && copyText(gameFen(), 'FEN'));
   $('reviewPlay').addEventListener('click', () => {
@@ -2037,6 +2128,8 @@ function restore(st) {
     if (st.setupFen && info(st.setupFen).ok) setSetupFen(st.setupFen);
     if (st.game && info(st.game.start).ok) S.game = st.game;
     if (st.movesText) { $('movesText').value = st.movesText; restoreLoaded(st.movesText, st.loadedMeta); }
+    S.gameAt = st.gameAt || 0;
+    S.loadedAt = st.loadedAt || 0;
   } catch {}
 }
 
@@ -2085,6 +2178,10 @@ async function start() {
     if (keep) { S.reading.marks[sq] = keep; board.setMarks(S.reading.marks); }
   };
   buildPalette();
+  coach = createCoach({
+    esc, info, replay, apply: (fen, u) => JSON.parse(W.apply_uci(fen, u)), nodes: () => 250000,
+    changed: () => { if (S.tab === 'play') { renderCoach(); render(); } },
+  });
   review = createReview(trainingContext('review'));
   trainer = createTrainer(trainingContext('puzzles'));
   lessons = createLessons(trainingContext('lessons'));
@@ -2104,7 +2201,7 @@ async function start() {
   finishLichessSignIn().then((r) => { if (r?.ok) toast(`Signed in to lichess${r.user ? ` as ${r.user}` : ''}`); else if (r?.error) toast(r.error); });
   renderEngineChip();
   engineAvailability().then(() => renderEngineChip());
-  window.__retro = { S, W, board, info, analyst, bot, grader, evalCache, engineSettings, updateEngineSettings, review, trainer, lessons, progress, drills: lessons.drills, openings: lessons.openings };
+  window.__retro = { S, W, board, info, analyst, bot, grader, evalCache, engineSettings, updateEngineSettings, review, coach, trainer, lessons, progress, drills: lessons.drills, openings: lessons.openings };
 }
 
 start();

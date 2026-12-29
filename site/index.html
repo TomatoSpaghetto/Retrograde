@@ -111,6 +111,7 @@
               <input type="range" id="movesSlider" min="0" max="0" value="0">
             </label>
             <div class="movelist" id="movesList"></div>
+            <div class="row"><button id="copyLoadedMoves">Copy moves</button></div>
           </div>
         </div>
 
@@ -215,17 +216,26 @@
         <div class="cloud" id="cloudBox" hidden></div>
         <p class="play-opening" id="playOpening" aria-live="polite"></p>
         <div class="movelist" id="playMoves"></div>
-        <div class="row"><button id="copyPgn">Copy PGN</button><button id="copyFen">Copy FEN</button><button id="reviewPlay">Review this game</button></div>
+        <div class="row"><button id="copyMoves">Copy moves</button><button id="copyPgn">Copy PGN</button><button id="copyFen">Copy FEN</button><button id="reviewPlay">Review this game</button></div>
       </div>
     </div>
 
     <div data-pane="review" hidden>
       <div style="display:grid;gap:14px">
         <h2>Game review</h2>
-        <p class="lede">Stockfish goes over every move of a game and grades it the way lichess does: accuracy for each side, where the game turned, and a better move for each mistake.</p>
+        <p class="lede">Stockfish goes over every move of a game and labels it, from brilliant to blunder, with the same move types as chess.com's Game Review. You also get each side's accuracy, where the game turned, and a better move for every mistake.</p>
         <div class="seg" id="reviewSrc" aria-label="Which game">
-          <button data-src="loaded" aria-selected="true">Game from Set up</button>
-          <button data-src="play" aria-selected="false">Game from Play</button>
+          <button data-src="loaded" aria-selected="true">From Set up</button>
+          <button data-src="play" aria-selected="false">From Play</button>
+          <button data-src="paste" aria-selected="false">Paste moves</button>
+        </div>
+        <div id="reviewPaste" class="rv-paste" hidden>
+          <label class="field" for="reviewPasteText">Paste the moves
+            <textarea id="reviewPasteText" rows="4" spellcheck="false" autocomplete="off" placeholder="1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 …" aria-describedby="reviewPasteHelp"></textarea>
+          </label>
+          <p class="field-note" id="reviewPasteHelp">Any common form works: numbered or not, one move per line, with clock times or evaluations mixed in, run together without spaces, long notation, other languages' piece letters, even with the piece letters missing.</p>
+          <div class="row"><button id="reviewPasteClip">Paste from the clipboard</button><button id="reviewPasteClear">Clear</button></div>
+          <p class="field-note" id="reviewPasteNote" aria-live="polite"></p>
         </div>
         <p class="field-note" id="reviewWhat"></p>
         <fieldset><legend>How deeply Stockfish looks at each position</legend>

@@ -53,7 +53,7 @@ function stdev(xs) {
   return Math.sqrt(xs.reduce((a, x) => a + (x - m) ** 2, 0) / xs.length);
 }
 
-export function gameAccuracy(whiteWin, startTurn = 'w') {
+export function gameAccuracy(whiteWin, startTurn = 'w', overrides = null) {
   const n = whiteWin.length - 1;
   if (n < 1) return { w: null, b: null };
   const size = Math.max(2, Math.min(8, Math.floor(n / 10)));
@@ -66,7 +66,7 @@ export function gameAccuracy(whiteWin, startTurn = 'w') {
   for (let i = 0; i < n; i++) {
     const white = (i % 2 === 0) === (startTurn === 'w');
     const p = whiteWin[i], q = whiteWin[i + 1];
-    const acc = white ? moveAccuracy(p, q) : moveAccuracy(100 - p, 100 - q);
+    const acc = overrides?.has(i) ? overrides.get(i) : white ? moveAccuracy(p, q) : moveAccuracy(100 - p, 100 - q);
     sides[white ? 'w' : 'b'].push([acc, weights[i]]);
   }
   const side = (list) => {

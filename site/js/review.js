@@ -1,5 +1,5 @@
 import { Engine, formatEval, onEngineDownload } from './engine.js';
-import { winPercent, moveAccuracy, negateScore, toWhite, judgement, gameAccuracy } from './accuracy.js';
+import { winPercent, moveAccuracy, negateScore, toWhite, gameAccuracy } from './accuracy.js';
 import { compareMove, chances } from './judge.js';
 import { explainSlip } from './motifs.js';
 import { threatOf } from './threats.js';
@@ -7,6 +7,12 @@ import { collectFromReview } from './convert.js';
 import { logActivity } from './plan.js';
 import { loadOpeningNames, openingTrail, openingText } from './opening-names.js';
 import { mateName } from './mates.js';
+import { classifyMove, sacrifice, see, ERRORS, TABLE_ORDER, TUNING, CLASSES } from './classify.js';
+import { mapOf, targetsOf } from './chess-util.js';
+import { openingAt } from './opening-names.js';
+import { classIcon, iconInner, CLASS_COLOR } from './class-icons.js';
+import { describeMove, narrateLine, positionNotes, sanLine, scoreText, moveFacts, factPhrases, compareOptions } from './explain.js';
+import { linesOf, lineOf } from './judge.js';
 
 export const DEPTHS = {
   quick: { label: 'Quick', nodes: 150000 },
@@ -14,8 +20,6 @@ export const DEPTHS = {
   deep: { label: 'Deep', nodes: 1200000 },
 };
 const HISTORY_KEY = 'retrograde.reviews.v1';
-const GLYPH = { blunder: '??', mistake: '?', inaccuracy: '?!', great: '!', best: '★', book: '≡' };
-const KIND_NAME = { blunder: 'Blunder', mistake: 'Mistake', inaccuracy: 'Inaccuracy', great: 'Only move', best: 'Best move', book: 'Book move' };
 const fenKey = (f) => f.split(' ').slice(0, 4).join(' ');
 const sideOf = (fen) => (fen.split(' ')[1] === 'b' ? 'b' : 'w');
 const colorName = (c) => (c === 'b' ? 'Black' : 'White');
@@ -73,7 +77,7 @@ function keepReview(entry) {
   } catch {}
 }
 
-export function analyse(game, evals, { book = null, replay = null, legalCount = null } = {}) {
+export function analyse(game, evals, { book = null, replay = null, legalCount = null, legalMoves = null, names = null, tuning = TUNING } = {}) {
   const positions = [game.start, ...game.moves.map((m) => m.fen)];
   const n = game.moves.length;
   const top = (i) => evals[i].lines[0] || {};
@@ -95,18 +99,28 @@ export function analyse(game, evals, { book = null, replay = null, legalCount = 
     const before = sc(top(i)), after = negateScore(sc(top(i + 1)));
     const wb = winPercent(before), wa = winPercent(after);
     const acc = moveAccuracy(wb, wa);
-    const tag = judgement(before, after);
     const bestU = top(i).pv?.[0] || evals[i].best || null;
     const second = evals[i].lines[1] || null;
     const bk = inBook && i < (book?.plies || 0) ? book.moves(fen).find((x) => x.u === mv.u && x.n >= 2) : null;
     if (bk) bookPly = i + 1; else inBook = false;
+    const named = names && i < 40 ? openingAt(names, positions[i + 1]) : null;
     const prev = game.moves[i - 1];
-    const recapture = prev && /x/.test(prev.s) && prev.u.slice(2, 4) === mv.u.slice(2, 4);
-    const only = !tag && bestU === mv.u && second && before.mate == null && wb > 12 && wb < 88 && !recapture
-      && !/\+$/.test(prev?.s || '') && (legalCount ? legalCount(fen) > 1 : true)
-      && chances(before) - chances(sc(second)) >= 0.3;
-    let kind = tag;
-    if (!kind) kind = bk ? 'book' : only ? 'great' : bestU === mv.u ? 'best' : null;
+    const recapture = !!prev && /x/.test(prev.s) && prev.u.slice(2, 4) === mv.u.slice(2, 4);
+    const opp = evals[i + 1].lines;
+    const sac = sacrifice(fen, mv.u, positions[i + 1], legalMoves ? legalMoves(positions[i + 1]) : null);
+    const threat = /\+$/.test(mv.s) || targetsOf(mapOf(positions[i + 1]), mv.u.slice(2, 4)).length > 0;
+    const loss = bestU === mv.u ? 0 : Math.max(0, (wb - wa) / 100);
+    const freeGain = /x/.test(mv.s) ? see(mapOf(fen), mv.u.slice(2, 4), mover) : 0;
+    const inCheck = /\+|#/.test(prev?.s || '');
+    const inputs = {
+      u: mv.u, best: bestU, epBefore: wb / 100, epAfter: wa / 100, epSecond: second ? winPercent(sc(second)) / 100 : null,
+      legal: legalCount ? legalCount(fen) : 2, book: !!bk || !!named, recapture, prevLoss: i ? per[i - 1].loss : 0, sac,
+      oppBest: opp[0] ? winPercent(sc(opp[0])) / 100 : null, oppSecond: opp[1] ? winPercent(sc(opp[1])) / 100 : null, threat, freeGain, inCheck,
+      elo: +(game.headers?.[mover === 'w' ? 'WhiteElo' : 'BlackElo']) || 0,
+    };
+    const kind = classifyMove(inputs, tuning);
+    inputs.oppBestU = opp[0]?.pv?.[0] || null;
+    const tag = ERRORS.has(kind) ? kind : null;
     const bestLine = bestU && bestU !== mv.u && replay ? replay(fen, (top(i).pv || [bestU]).slice(0, 10)) : null;
     let spent = null, left = null;
     if (clocks) {
@@ -115,7 +129,7 @@ export function analyse(game, evals, { book = null, replay = null, legalCount = 
       if (prevLeft != null) spent = Math.max(0, prevLeft - left + (tc ? tc.inc : 0));
     }
     per.push({
-      i, ply: i + 1, mover, u: mv.u, san: mv.s, before, after, wb, wa, acc, tag, kind, phase: 'opening', book: !!bk,
+      i, ply: i + 1, mover, u: mv.u, san: mv.s, before, after, wb, wa, acc, tag, kind, loss, sac, inputs, phase: 'opening', book: !!bk || !!named,
       best: bestU, bestSan: bestLine?.[0]?.s || (bestU === mv.u ? mv.s : null), bestLine,
       second: second ? { u: second.pv?.[0], score: sc(second) } : null,
       cpLoss: Math.max(0, cpOf(before) - cpOf(after)), spent, left,
@@ -140,17 +154,20 @@ export function analyse(game, evals, { book = null, replay = null, legalCount = 
       const list = mine.filter((p) => p.phase === ph);
       phases[ph] = list.length ? {
         moves: list.length, acc: list.reduce((a, p) => a + p.acc, 0) / list.length,
-        errors: list.filter((p) => p.tag === 'mistake' || p.tag === 'blunder').length,
+        errors: list.filter((p) => p.tag === 'mistake' || p.tag === 'blunder' || p.tag === 'miss').length,
       } : null;
     }
     const motifs = {};
-    for (const p of mine) if (p.why && (p.tag === 'mistake' || p.tag === 'blunder')) motifs[p.why.motif] = (motifs[p.why.motif] || 0) + 1;
+    for (const p of mine) if (p.why && (p.tag === 'mistake' || p.tag === 'blunder' || p.tag === 'miss')) motifs[p.why.motif] = (motifs[p.why.motif] || 0) + 1;
+    const counts = Object.fromEntries(TABLE_ORDER.map((k) => [k, mine.filter((p) => p.kind === k).length]));
     sides[c] = {
       accuracy: c === 'w' ? ga.w : ga.b, moves: mine.length, motifs,
       blunders: mine.filter((p) => p.tag === 'blunder').length,
       mistakes: mine.filter((p) => p.tag === 'mistake').length,
       inaccuracies: mine.filter((p) => p.tag === 'inaccuracy').length,
+      misses: mine.filter((p) => p.tag === 'miss').length,
       great: mine.filter((p) => p.kind === 'great').length,
+      brilliant: mine.filter((p) => p.kind === 'brilliant').length, counts,
       acpl: mine.length ? Math.round(mine.reduce((a, p) => a + Math.min(1000, p.cpLoss), 0) / mine.length) : null,
       phases,
       time: clocks ? { spent: mine.reduce((a, p) => a + (p.spent || 0), 0), lowest: Math.min(...mine.map((p) => p.left ?? Infinity)) } : null,
@@ -167,11 +184,35 @@ function cpOf(s) {
   return Math.max(-1000, Math.min(1000, s.cp ?? 0));
 }
 
+const KEY_KINDS = new Set(['brilliant', 'great', 'tricky', 'inaccuracy', 'mistake', 'miss', 'blunder']);
+const NAG = { brilliant: '!!', great: '!', tricky: '!?', inaccuracy: '?!', mistake: '?', miss: '?', blunder: '??' };
+const VERB = {
+  brilliant: 'is brilliant', great: 'is a great move', tricky: 'is tricky', best: 'is the best move', excellent: 'is excellent',
+  good: 'is good', book: 'is a book move', forced: 'was forced', inaccuracy: 'is an inaccuracy', mistake: 'is a mistake',
+  miss: 'is a miss', blunder: 'is a blunder',
+};
+const PIECE = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+const PHASES = [['opening', 'Opening'], ['middlegame', 'Middlegame'], ['endgame', 'Endgame']];
+const sigOf = (g) => (g ? `${fenKey(g.start)}|${g.moves.map((m) => m.u).join(' ')}` : '');
+const phaseKind = (acc) => (acc >= 95 ? 'best' : acc >= 85 ? 'excellent' : acc >= 70 ? 'good' : acc >= 55 ? 'inaccuracy' : acc >= 35 ? 'mistake' : 'blunder');
+const andList2 = (xs) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+const isError = (p) => !!p && (p.tag === 'mistake' || p.tag === 'blunder' || p.tag === 'miss');
+
 export function createReview(ctx) {
   const { $, esc, board, info } = ctx;
-  const R = { src: 'loaded', depth: ctx.store.get('reviewDepth', 'standard'), run: null, result: null, ply: 0, retry: null, cache: new Map(),
-    showThreat: !!ctx.store.get('reviewThreats', false), threats: new Map(), download: null };
+  const saved = ctx.store.get('reviewOpts', {}) || {};
+  const R = {
+    src: 'loaded', pickedAt: 0, paste: null, depth: ctx.store.get('reviewDepth', 'standard'), run: null, result: null, ply: 0,
+    retry: null, cache: new Map(), showThreat: !!ctx.store.get('reviewThreats', false), threats: new Map(), download: null,
+    view: 'report', showBest: false, fixed: new Map(), settingsOpen: false, explore: null, lineReg: [], jobs: new Map(),
+    deepOpen: !!ctx.store.get('reviewDeep', false), notesOpen: !!ctx.store.get('reviewNotes', false),
+    opt: {
+      arrows: saved.arrows !== false, badge: saved.badge !== false,
+      keyFor: ['both', 'w', 'b'].includes(saved.keyFor) ? saved.keyFor : 'both', listIcons: saved.listIcons === 'key' ? 'key' : 'all',
+    },
+  };
   if (!DEPTHS[R.depth]) R.depth = 'standard';
+  const saveOpts = () => ctx.store.set('reviewOpts', R.opt);
   onEngineDownload((p) => {
     R.download = p.failed || p.done ? null : p;
     if (!R.run || R.run.status !== 'running' || R.result) return;
@@ -179,15 +220,32 @@ export function createReview(ctx) {
     renderOut();
   });
 
-  function sourceGame() {
-    if (R.src === 'play') {
+  function sourceGame(src = R.src) {
+    if (src === 'play') {
       const g = ctx.playGame();
       if (!g || !g.moves.length) return null;
       return { start: g.start, moves: g.moves.slice(), meta: null, headers: {}, pgn: null, origin: 'play' };
     }
+    if (src === 'paste') {
+      const P = R.paste;
+      if (!P || !P.moves.length) return null;
+      return { start: P.start, moves: P.moves.slice(), meta: null, headers: P.headers || {}, pgn: P.text, origin: 'paste' };
+    }
     const L = ctx.loadedGame();
     if (!L || !L.moves.length) return null;
     return { start: L.start_fen, moves: L.moves.slice(), meta: L.meta || null, headers: L.headers || {}, pgn: L.pgn || null, origin: 'loaded', pick: L.pick };
+  }
+
+  function available() {
+    return { loaded: ctx.loadedGame()?.moves?.length || 0, play: ctx.playGame()?.moves?.length || 0, paste: R.paste?.moves?.length || 0 };
+  }
+
+  function newest() {
+    const have = available();
+    const at = { loaded: ctx.loadedAt(), play: ctx.playAt(), paste: R.paste?.at || 0 };
+    let best = null;
+    for (const k of ['loaded', 'play', 'paste']) if (have[k] && (best == null || at[k] > at[best])) best = k;
+    return best ? { src: best, at: at[best] } : null;
   }
 
   function players(g) {
@@ -207,24 +265,66 @@ export function createReview(ctx) {
     return null;
   }
 
+  function gameLine(g) {
+    const p = players(g);
+    const elo = (x) => (x.elo ? ` (${x.elo})` : '');
+    const from = { play: 'from Play', paste: 'pasted', loaded: 'from Set up' }[g.origin];
+    return `${p.w.name}${elo(p.w)} – ${p.b.name}${elo(p.b)} · ${g.moves.length} moves (plies) ${from}${openingName(g.headers) ? ' · ' + openingName(g.headers) : ''}`;
+  }
+
   function describeSource() {
-    const both = { loaded: ctx.loadedGame()?.moves?.length || 0, play: ctx.playGame()?.moves?.length || 0 };
-    for (const b of ctx.$$('#reviewSrc button')) b.disabled = !both[b.dataset.src];
-    if (!both[R.src] && both[R.src === 'loaded' ? 'play' : 'loaded']) R.src = R.src === 'loaded' ? 'play' : 'loaded';
+    const have = available();
+    for (const b of ctx.$$('#reviewSrc button')) b.disabled = b.dataset.src !== 'paste' && !have[b.dataset.src];
+    if (R.src !== 'paste' && !have[R.src]) R.src = have.loaded ? 'loaded' : have.play ? 'play' : 'paste';
     ctx.setSeg('reviewSrc', 'src', R.src);
+    $('reviewPaste').hidden = R.src !== 'paste';
     const g = sourceGame();
     const el = $('reviewWhat');
     if (!g) {
       el.className = 'field-note warn';
-      el.innerHTML = 'No game to review yet. Import one from chess.com or lichess (or paste a PGN) in <button class="linkish" data-goto-setup-moves>Set up</button>, or play one in Play.';
+      el.innerHTML = R.src === 'paste' && (have.loaded || have.play)
+        ? 'Paste a game\'s moves above to review it, or pick a game from Set up or Play.'
+        : 'No game to review yet. Paste its moves above, import one from chess.com or lichess in <button class="linkish" data-goto-setup-moves>Set up</button>, or play one in Play.';
       $('reviewRun').disabled = true;
       return;
     }
     $('reviewRun').disabled = false;
-    const p = players(g);
-    const elo = (x) => (x.elo ? ` (${x.elo})` : '');
     el.className = 'field-note';
-    el.textContent = `${p.w.name}${elo(p.w)} – ${p.b.name}${elo(p.b)} · ${g.moves.length} moves (plies)${openingName(g.headers) ? ' · ' + openingName(g.headers) : ''}`;
+    el.textContent = gameLine(g);
+  }
+
+  function readPaste() {
+    const text = $('reviewPasteText').value;
+    const note = $('reviewPasteNote');
+    note.className = 'field-note';
+    if (!text.trim()) { R.paste = null; note.textContent = ''; describeSource(); renderOut(); return; }
+    if (ctx.looksLikeLink(text)) {
+      R.paste = null;
+      note.innerHTML = 'That looks like a game link. <button class="linkish" data-rv-import>Import it</button> and it will be ready to review.';
+      describeSource();
+      return;
+    }
+    let r = ctx.parseGame(text), fromSetup = false;
+    const setup = ctx.setupFen();
+    if ((!r.ok || !r.moves?.length) && setup && fenKey(setup) !== fenKey(ctx.startFen)) {
+      const alt = ctx.parseGame(`[FEN "${setup}"]\n${text}`);
+      if (alt.ok && alt.moves.length) { r = alt; fromSetup = true; }
+    }
+    if (!r.ok || !r.moves.length) {
+      R.paste = null;
+      note.className = 'field-note warn';
+      note.textContent = (r.ok ? r.error : r.error) || 'No moves found in that text yet.';
+      describeSource();
+      return;
+    }
+    R.paste = { text, start: r.start_fen, moves: r.moves, headers: r.headers || {}, at: Date.now() };
+    R.src = 'paste';
+    R.pickedAt = Date.now();
+    const n = r.moves.length;
+    note.className = 'field-note' + (r.error ? ' warn' : '');
+    note.textContent = [`Read ${n} move${n === 1 ? '' : 's'} (plies)${fromSetup ? ', played from the Set up position' : ''}.`, r.error, ...(r.warnings || [])].filter(Boolean).join(' ');
+    describeSource();
+    renderOut();
   }
 
   async function evalPosition(engine, fen, nodes) {
@@ -246,6 +346,10 @@ export function createReview(ctx) {
     return out;
   }
 
+  function analyseWith(g, evals, book, names) {
+    return analyse(g, evals, { book, replay: ctx.replay, legalCount: (f) => info(f).legal.length, legalMoves: (f) => info(f).legal.map((m) => m.u), names });
+  }
+
   async function run() {
     const g = sourceGame();
     if (!g) return;
@@ -259,14 +363,18 @@ export function createReview(ctx) {
     R.run = runState;
     R.result = null;
     R.retry = null;
+    R.fixed = new Map();
+    R.showBest = false;
+    R.explore = null;
+    R.jobs = new Map();
     R.ply = g.origin === 'loaded' ? g.pick ?? g.moves.length : g.moves.length;
     $('reviewRun').hidden = true;
     $('reviewStop').hidden = false;
     renderOut();
     const [book, names] = await Promise.all([ctx.loadBook(), loadOpeningNames()]);
-    let next = 0;
     const tick = throttle(() => { if (R.run === runState && runState.status === 'running') renderOut(); }, 250);
     const live = () => R.run === runState && runState.status === 'running';
+    let next = 0;
     await Promise.allSettled(engines.map(async (e) => {
       try {
         while (next < positions.length && live()) {
@@ -283,33 +391,50 @@ export function createReview(ctx) {
     if (R.run !== runState) return;
     $('reviewRun').hidden = false;
     $('reviewStop').hidden = true;
-    if (runState.done < positions.length) {
+    if (runState.done < positions.length || runState.status !== 'running') {
       if (runState.status === 'running') runState.status = 'stopped';
       renderOut();
       return;
     }
     runState.status = 'done';
-    R.result = analyse(g, runState.evals, { book, replay: ctx.replay, legalCount: (f) => info(f).legal.length });
-    R.result.openings = openingTrail(names, R.result.positions);
-    const last = R.result.positions[R.result.positions.length - 1];
-    R.result.mate = info(last).outcome?.kind === 'checkmate' ? mateName(last) : null;
-    R.result.players = players(g);
-    R.result.me = mySide(g);
-    R.result.game = g;
-    if (R.result.me) ctx.setOrientation(R.result.me === 'b' ? 'black' : 'white');
-    remember(g, R.result);
+    const res = analyseWith(g, runState.evals, book, names);
+    res.evals = runState.evals;
+    res.book = book;
+    res.nodes = nodes;
+    res.sig = sigOf(g);
+    res.openings = openingTrail(names, res.positions);
+    const last = res.positions[res.positions.length - 1];
+    res.mate = info(last).outcome?.kind === 'checkmate' ? mateName(last) : null;
+    res.players = players(g);
+    res.me = mySide(g);
+    res.game = g;
+    const firstOut = res.per.findIndex((p) => p.kind !== 'book');
+    res.lastBook = firstOut > 0 ? firstOut - 1 : firstOut === -1 && res.per.length ? res.per.length - 1 : null;
+    for (const p of res.per) {
+      if (p.kind === 'tricky') p.answer = sanOf(res.positions[p.i + 1], p.inputs.oppBestU);
+      if (p.kind === 'great' && p.second?.u) p.secondSan = sanOf(res.positions[p.i], p.second.u);
+    }
+    R.result = res;
+    R.view = 'report';
+    if (res.me) ctx.setOrientation(res.me === 'b' ? 'black' : 'white');
+    remember(g, res);
     logActivity('reviews');
-    const pl = R.result.players;
-    R.result.collected = collectFromReview(R.result, { title: `${pl.w.name} – ${pl.b.name}`, url: g.meta?.url || null, result: g.headers?.Result || null });
+    const pl = res.players;
+    res.collected = collectFromReview(res, { title: `${pl.w.name} – ${pl.b.name}`, url: g.meta?.url || null, result: g.headers?.Result || null });
     renderOut();
     ctx.render();
-    enrichThreats(R.result);
+    enrichThreats(res);
+  }
+
+  function sanOf(fen, u) {
+    if (!u) return null;
+    try { return ctx.replay(fen, [u])[0]?.s || null; } catch { return null; }
   }
 
   async function enrichThreats(res) {
     for (const p of res.per) {
       if (R.result !== res) return;
-      if (p.tag !== 'mistake' && p.tag !== 'blunder') continue;
+      if (!isError(p)) continue;
       try {
         const t = await threatOf(res.positions[p.i], { info, replay: ctx.replay, base: p.before });
         if (R.result !== res) return;
@@ -337,8 +462,8 @@ export function createReview(ctx) {
     const id = g.meta?.url || `${g.start}|${g.moves.map((m) => m.u).join(' ')}`.slice(0, 400);
     const side = (c) => {
       const s = res.sides[c];
-      return { accuracy: s.accuracy, blunders: s.blunders, mistakes: s.mistakes, inaccuracies: s.inaccuracies, acpl: s.acpl, phases: s.phases, motifs: s.motifs,
-        threats: res.per.filter((p) => p.mover === c && p.why?.ignoresThreat).length };
+      return { accuracy: s.accuracy, blunders: s.blunders, mistakes: s.mistakes, inaccuracies: s.inaccuracies, misses: s.misses, brilliant: s.brilliant, great: s.great,
+        acpl: s.acpl, phases: s.phases, motifs: s.motifs, threats: res.per.filter((p) => p.mover === c && p.why?.ignoresThreat).length };
     };
     keepReview({
       id, at: Date.now(), white: p.w.name, black: p.b.name, me: res.me, url: g.meta?.url || null,
@@ -347,55 +472,50 @@ export function createReview(ctx) {
     });
   }
 
+  function progressHtml(run) {
+    const pctDone = Math.round((run.done / run.total) * 100);
+    const secs = (performance.now() - run.t0) / 1000;
+    const eta = run.done > 2 ? Math.round((secs / run.done) * (run.total - run.done)) : null;
+    if (run.status === 'error') return `<p class="msg bad">The review stopped: ${esc(run.error)}</p>`;
+    if (run.status === 'stopped') return `<p class="msg warn">Review stopped after ${run.done} of ${run.total} positions.</p>`;
+    if (R.download && run.done === 0) {
+      const d = R.download, mb = (n) => Math.round((n || 0) / 1048576), pct = Math.round((d.percent || 0) * 100);
+      return `<div class="progress"><span>Downloading Stockfish's full network first: ${mb(d.loaded)} of ${mb(d.total)} MB (${pct}%). It's kept in this browser, so this only happens once; the review starts as soon as it's in.</span><div class="bar"><i style="width:${pct}%;animation:none"></i></div></div>`;
+    }
+    return `<div class="progress"><span>Stockfish is looking at position ${run.done} of ${run.total} (${pctDone}%)${eta != null ? ` · about ${eta} s left` : ''} · ${run.engines.length} engine${run.engines.length > 1 ? 's' : ''} in parallel</span><div class="bar"><i style="width:${pctDone}%;animation:none"></i></div></div>`;
+  }
+
   function renderOut() {
     const out = $('reviewOut');
     const run = R.run;
     if (!run) { out.innerHTML = ''; return; }
-    if (!R.result) {
-      const pctDone = Math.round((run.done / run.total) * 100);
-      const secs = (performance.now() - run.t0) / 1000;
-      const eta = run.done > 2 ? Math.round((secs / run.done) * (run.total - run.done)) : null;
-      let html;
-      if (run.status === 'error') html = `<p class="msg bad">The review stopped: ${esc(run.error)}</p>`;
-      else if (run.status === 'stopped') html = `<p class="msg warn">Review stopped after ${run.done} of ${run.total} positions.</p>`;
-      else if (R.download && run.done === 0) {
-        const d = R.download, mb = (n) => Math.round((n || 0) / 1048576), pct = Math.round((d.percent || 0) * 100);
-        html = `<div class="progress"><span>Downloading Stockfish's full network first: ${mb(d.loaded)} of ${mb(d.total)} MB (${pct}%). It's kept in this browser, so this only happens once; the review starts as soon as it's in.</span><div class="bar"><i style="width:${pct}%;animation:none"></i></div></div>`;
-      } else html = `<div class="progress"><span>Stockfish is looking at position ${run.done} of ${run.total} (${pctDone}%)${eta != null ? ` · about ${eta} s left` : ''} · ${run.engines.length} engine${run.engines.length > 1 ? 's' : ''} in parallel</span><div class="bar"><i style="width:${pctDone}%;animation:none"></i></div></div>`;
-      out.innerHTML = html;
-      return;
-    }
+    if (!R.result) { out.innerHTML = progressHtml(run); return; }
     const res = R.result;
-    out.innerHTML = summaryHtml(res) + graphHtml(res) + currentHtml(res) + movesHtml(res) + momentsHtml(res) + phaseHtml(res) + (res.clocks ? clockHtml(res) : '') + practiceHtml(res);
+    R.lineReg = [];
+    R.want = new Set();
+    const tabs = `<div class="seg rv-tabs" id="rvView" aria-label="Review view"><button data-view="report" aria-selected="${R.view === 'report'}">Report</button><button data-view="moves" aria-selected="${R.view === 'moves'}">Move by move</button></div>`;
+    out.innerHTML = staleHtml(res) + tabs + (R.view === 'report' ? reportHtml(res) : movesViewHtml(res));
     bindGraph(out.querySelector('.rv-graph'), res.per.length);
     bindGraph(out.querySelector('.rv-clock'), res.per.length);
-    scrollMoveIntoView();
+    if (R.view === 'moves') scrollMoveIntoView();
   }
 
-  function summaryHtml(res) {
-    const side = (c) => {
-      const s = res.sides[c], p = res.players[c];
-      const theirs = c === 'w' ? res.game.meta?.accuracy?.white : res.game.meta?.accuracy?.black;
-      return `<div class="rv-side${res.me === c ? ' me' : ''}">
-        <div class="rv-name"><span class="rv-dot ${c}"></span>${esc(p.name)}${p.elo ? ` <span class="muted">(${p.elo})</span>` : ''}${res.me === c ? ' <span class="tag yours">You</span>' : ''}</div>
-        <div class="rv-acc">${s.accuracy == null ? '–' : s.accuracy.toFixed(1)}</div>
-        <div class="muted small">accuracy${theirs != null ? ` · ${esc(res.game.meta.site)} said ${theirs.toFixed(1)}` : ''}</div>
-        <ul class="rv-counts">
-          <li><b class="k-inaccuracy">${s.inaccuracies}</b> inaccurac${s.inaccuracies === 1 ? 'y' : 'ies'}</li>
-          <li><b class="k-mistake">${s.mistakes}</b> mistake${s.mistakes === 1 ? '' : 's'}</li>
-          <li><b class="k-blunder">${s.blunders}</b> blunder${s.blunders === 1 ? '' : 's'}</li>
-          ${s.great ? `<li><b class="k-great">${s.great}</b> only move${s.great === 1 ? '' : 's'} found</li>` : ''}
-          <li class="muted">Average centipawn loss ${s.acpl ?? '–'}</li>
-        </ul></div>`;
-    };
-    const named = res.openings?.[res.openings.length - 1];
-    const opening = named
-      ? `<b>${esc(openingText(named))}</b>${named.at < res.per.length ? ` <span class="muted">(named through ${esc(moveLabel(res, named.at - 1))})</span>` : ''}. `
-      : openingName(res.game.headers) ? `${esc(openingName(res.game.headers))}. ` : '';
-    const book = res.bookPly ? `Both sides followed the masters' book for ${res.bookPly} move${res.bookPly === 1 ? '' : 's'} (plies), until ${moveLabel(res, res.bookPly - 1)}.` : '';
-    const end = res.mate ? `<p class="field-note rv-mate">${colorName(res.per[res.per.length - 1].mover)} won with ${esc(res.mate.phrase)} (${esc(moveLabel(res, res.per.length - 1))}). ${esc(res.mate.about)}</p>` : '';
-    return `<div class="rv-sum">${side('w')}${side('b')}</div>
-      ${opening || book ? `<p class="field-note">${opening}${esc(book)}</p>` : ''}${end}`;
+  function staleHtml(res) {
+    const g = sourceGame();
+    if (!g || sigOf(g) === res.sig) return '';
+    return `<div class="banner rv-stale" role="status"><p>This review is of an earlier game. The game selected above now is ${esc(gameLine(g))}.</p><div class="row"><button class="primary" data-rv="rerun">Review the selected game</button></div></div>`;
+  }
+
+  function reportHtml(res) {
+    return coachHtml(res) + graphHtml(res) + accuracyHtml(res) + tableHtml(res) + phasesHtml(res) + openingHtml(res)
+      + `<div class="row"><button class="primary" data-rv="start">Go through it move by move</button><button data-rv="copy">Copy moves</button></div>`
+      + momentsHtml(res) + (res.clocks ? clockHtml(res) : '') + practiceHtml(res);
+  }
+
+  function movesViewHtml(res) {
+    return graphHtml(res) + currentHtml(res)
+      + `<div class="row rv-nav"><button data-rv="prevkey" aria-label="Previous key move">← Key move</button><button data-rv="nextkey" aria-label="Next key move">Key move →</button><button data-rv="copy">Copy moves</button></div>`
+      + movesHtml(res) + settingsHtml();
   }
 
   function moveLabel(res, i) {
@@ -405,19 +525,118 @@ export function createReview(ctx) {
     return `${num}${ply % 2 ? '…' : '.'} ${res.per[i].san}`;
   }
 
+  const nag = (p) => NAG[p?.kind] || '';
+
+  function coachLine(res) {
+    const n = res.per.length, W = res.whiteWin;
+    const result = res.game.headers?.Result;
+    const end = W[n];
+    const winner = result === '1-0' ? 'w' : result === '0-1' ? 'b' : result === '1/2-1/2' ? 'draw'
+      : res.mate ? res.per[n - 1].mover : end >= 85 ? 'w' : end <= 15 ? 'b' : null;
+    const name = (c) => res.players[c].name;
+    const other = (c) => (c === 'w' ? 'b' : 'w');
+    let swaps = 0, side = null;
+    for (const w of W) {
+      const s = w >= 65 ? 'w' : w <= 35 ? 'b' : null;
+      if (s && side && s !== side) swaps++;
+      if (s) side = s;
+    }
+    const worst = res.per.filter((p) => p.tag === 'blunder' || p.tag === 'mistake' || p.tag === 'miss').sort((a, b) => (b.wb - b.wa) - (a.wb - a.wa))[0];
+    const brilliant = res.per.find((p) => p.kind === 'brilliant');
+    const great = res.per.filter((p) => p.kind === 'great');
+    const accs = [res.sides.w.accuracy, res.sides.b.accuracy];
+    const out = [];
+    if (winner === 'draw') out.push(swaps ? `The lead changed hands ${swaps === 1 ? 'once' : `${swaps} times`}, and it still ended level.` : 'Neither side could break through.');
+    else if (winner) {
+      const ahead = W.slice(1).filter((w) => (winner === 'w' ? w >= 65 : w <= 35)).length / Math.max(1, n);
+      if (swaps >= 2) out.push(`A see-saw game: the advantage changed hands ${swaps} times before ${name(winner)} came out on top.`);
+      else if (ahead > 0.6) out.push(`${name(winner)} was in control for most of the game.`);
+      else if (worst && worst.mover === other(winner)) out.push(`It was close until ${moveLabel(res, worst.i)}${nag(worst)}, which handed ${name(winner)} the game.`);
+      else out.push(`${name(winner)} edged a hard-fought game.`);
+    } else if (worst) out.push(`The biggest swing was ${moveLabel(res, worst.i)}${nag(worst)}.`);
+    if (brilliant) out.push(`${moveLabel(res, brilliant.i)}!! was the move of the game.`);
+    else if (accs.every((a) => a != null && a >= 90)) out.push(`Both sides played accurately (${accs[0].toFixed(0)}% and ${accs[1].toFixed(0)}%).`);
+    else if (great.length) out.push(`${great.length === 1 ? `${moveLabel(res, great[0].i)}! was the one move that kept the game on track` : `${great.length} great moves kept the game on track`}.`);
+    else if (worst && !out.some((t) => t.includes(moveLabel(res, worst.i)))) out.push(`The costliest moment was ${moveLabel(res, worst.i)}${nag(worst)}.`);
+    return out.slice(0, 2).join(' ');
+  }
+
+  function coachHtml(res) {
+    const line = coachLine(res);
+    return line ? `<div class="rv-coach"><span class="rv-coach-mark" aria-hidden="true">${classIcon(res.per.some((p) => p.kind === 'brilliant') ? 'brilliant' : 'best', 26)}</span><p>${esc(line)}</p></div>` : '';
+  }
+
+  function adjusted(res) {
+    return gameAccuracy(res.whiteWin, sideOf(res.positions[0]), R.fixed);
+  }
+
+  function accuracyHtml(res) {
+    const adj = R.fixed.size ? adjusted(res) : null;
+    const box = (c) => {
+      const s = res.sides[c], p = res.players[c];
+      const theirs = c === 'w' ? res.game.meta?.accuracy?.white : res.game.meta?.accuracy?.black;
+      const a = adj?.[c];
+      return `<div class="rv-side rv-accbox ${c}${res.me === c ? ' me' : ''}">
+        <div class="rv-name"><span class="rv-dot ${c}"></span>${esc(p.name)}${p.elo ? ` <span class="muted">(${p.elo})</span>` : ''}${res.me === c ? ' <span class="tag yours">You</span>' : ''}</div>
+        <div class="rv-acc">${s.accuracy == null ? '–' : s.accuracy.toFixed(1)}</div>
+        <div class="muted small">accuracy${a != null && s.accuracy != null && Math.abs(a - s.accuracy) >= 0.05 ? ` · <b>${a.toFixed(1)}</b> with your retries` : ''}${theirs != null ? ` · ${esc(res.game.meta.site)} said ${theirs.toFixed(1)}` : ''}</div>
+      </div>`;
+    };
+    return `<div class="rv-sum">${box('w')}${box('b')}</div>`;
+  }
+
+  function tableHtml(res) {
+    const rows = TABLE_ORDER.map((k) => {
+      const cell = (c) => {
+        const n = res.sides[c].counts[k] || 0;
+        return n
+          ? `<button class="rv-cnt" data-rv-jump="${k}|${c}" style="--k:${CLASS_COLOR[k]}" aria-label="${n} ${CLASSES[k].name} move${n === 1 ? '' : 's'} by ${esc(res.players[c].name)}: show ${n === 1 ? 'it' : 'them'}">${n}</button>`
+          : '<span class="rv-cnt zero" aria-label="none">0</span>';
+      };
+      return `<tr><td>${cell('w')}</td><th scope="row"><span class="rv-kname">${classIcon(k, 18)}${CLASSES[k].name}</span></th><td>${cell('b')}</td></tr>`;
+    }).join('');
+    return `<table class="rv-classes"><thead><tr><th scope="col">${esc(res.players.w.name)}</th><th scope="col"><span class="sr-only">Move type</span></th><th scope="col">${esc(res.players.b.name)}</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  function phasesHtml(res) {
+    const icon = (c, ph) => {
+      const s = res.sides[c].phases[ph];
+      if (!s) return '<span class="muted" aria-label="not reached">–</span>';
+      const mine = res.per.filter((p) => p.mover === c && p.phase === ph);
+      const k = mine.some((p) => p.kind === 'book') && mine.every((p) => p.kind === 'book' || p.kind === 'forced') ? 'book' : phaseKind(s.acc);
+      const tip = `${CLASSES[k].name}: ${s.acc.toFixed(0)}% average move accuracy${s.errors ? `, ${s.errors} mistake${s.errors > 1 ? 's' : ''} or worse` : ''}`;
+      return `<span class="rv-ph" title="${tip}" aria-label="${tip}">${classIcon(k, 22)}</span>`;
+    };
+    const rows = PHASES.map(([ph, label]) => `<tr><td>${icon('w', ph)}</td><th scope="row">${label}</th><td>${icon('b', ph)}</td></tr>`).join('');
+    return `<table class="rv-phases" aria-label="How each phase went"><tbody>${rows}</tbody></table>`;
+  }
+
+  function openingHtml(res) {
+    const named = res.openings?.[res.openings.length - 1];
+    const opening = named
+      ? `<b>${esc(openingText(named))}</b>${named.at < res.per.length ? ` <span class="muted">(named through ${esc(moveLabel(res, Math.max(0, named.at - 1)))})</span>` : ''}. `
+      : openingName(res.game.headers) ? `${esc(openingName(res.game.headers))}. ` : '';
+    const book = res.lastBook != null ? `The book moves ran until ${moveLabel(res, res.lastBook)}.` : '';
+    const end = res.mate ? `<p class="field-note rv-mate">${colorName(res.per[res.per.length - 1].mover)} won with ${esc(res.mate.phrase)} (${esc(moveLabel(res, res.per.length - 1))}). ${esc(res.mate.about)}</p>` : '';
+    return (opening || book ? `<p class="field-note rv-open-note">${opening}${esc(book)}</p>` : '') + end;
+  }
+
   function graphHtml(res) {
     const W = 440, H = 120, n = res.per.length;
     const x = (i) => (n ? (i / n) * W : 0);
     const y = (w) => H - (w / 100) * H;
     const pts = res.whiteWin.map((w, i) => `${x(i).toFixed(1)},${y(w).toFixed(1)}`);
     const area = `M0,${H} L${pts.join(' L')} L${x(n).toFixed(1)},${H} Z`;
-    const marks = res.per.filter((p) => p.tag).map((p) => `<circle class="dot k-${p.tag}" cx="${x(p.i + 1).toFixed(1)}" cy="${y(res.whiteWin[p.i + 1]).toFixed(1)}" r="4"/>`).join('');
+    const keyed = res.per.filter((p) => KEY_KINDS.has(p.kind));
+    const marks = keyed.map((p) => `<circle class="dot" fill="${CLASS_COLOR[p.kind]}" cx="${x(p.i + 1).toFixed(1)}" cy="${y(res.whiteWin[p.i + 1]).toFixed(1)}" r="${p.kind === 'inaccuracy' ? 3.5 : 4.5}"/>`).join('');
     const mids = [res.phaseStart.mid, res.phaseStart.end].filter((v) => v != null && v > 0 && v < n)
       .map((v) => `<line class="phase" x1="${x(v)}" x2="${x(v)}" y1="0" y2="${H}"/>`).join('');
-    return `<figure class="rv-fig"><figcaption class="muted small">White's winning chances, move by move <span class="legend"><i class="k-inaccuracy"></i>inaccuracy <i class="k-mistake"></i>mistake <i class="k-blunder"></i>blunder</span></figcaption>
-      <div class="rv-graph" role="img" aria-label="Evaluation graph. Use the move list below to step through the game.">
+    const present = TABLE_ORDER.filter((k) => KEY_KINDS.has(k) && keyed.some((p) => p.kind === k));
+    const legend = present.map((k) => `<span>${classIcon(k, 12)}${CLASSES[k].name.toLowerCase()}</span>`).join('');
+    return `<figure class="rv-fig"><figcaption class="muted small">White's winning chances, move by move <span class="legend">${legend}</span></figcaption>
+      <div class="rv-graph" role="img" aria-label="Evaluation graph. Use the move list to step through the game.">
       <svg viewBox="0 0 ${W} ${H}"><rect class="bg" width="${W}" height="${H}" rx="6"/><path class="area" d="${area}"/>
-      <line class="mid" x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}"/>${mids}<line class="cur" x1="${x(R.ply)}" x2="${x(R.ply)}" y1="0" y2="${H}"/>${marks}</svg>
+      <line class="mid" x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}"/>${mids}${R.view === 'moves' ? `<line class="cur" x1="${x(R.ply)}" x2="${x(R.ply)}" y1="0" y2="${H}"/>` : ''}${marks}</svg>
       <div class="tip" hidden></div></div></figure>`;
   }
 
@@ -429,49 +648,272 @@ export function createReview(ctx) {
       const h = Math.max(0.5, ((p.spent || 0) / max) * (mid - 4));
       const xx = (p.i / n) * W;
       return p.mover === 'w'
-        ? `<rect class="tw${p.tag === 'blunder' || p.tag === 'mistake' ? ' err' : ''}" x="${xx.toFixed(1)}" y="${(mid - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="1"/>`
-        : `<rect class="tb${p.tag === 'blunder' || p.tag === 'mistake' ? ' err' : ''}" x="${xx.toFixed(1)}" y="${mid.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="1"/>`;
+        ? `<rect class="tw${isError(p) ? ' err' : ''}" x="${xx.toFixed(1)}" y="${(mid - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="1"/>`
+        : `<rect class="tb${isError(p) ? ' err' : ''}" x="${xx.toFixed(1)}" y="${mid.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="1"/>`;
     }).join('');
     const tc = res.tc ? ` · ${Math.round(res.tc.base / 60)} min${res.tc.inc ? ` + ${res.tc.inc} s` : ''}` : '';
     const low = (c) => res.sides[c].time && Number.isFinite(res.sides[c].time.lowest) ? clockText(res.sides[c].time.lowest) : '–';
-    return `<figure class="rv-fig"><figcaption class="muted small">Time spent on each move${tc}: White above the line, Black below; slips outlined in red</figcaption>
+    return `<figure class="rv-fig"><figcaption class="muted small">Time spent on each move${tc}: White above the line, Black below; mistakes and worse outlined in red</figcaption>
       <div class="rv-clock" role="img" aria-label="Time per move chart">
-      <svg viewBox="0 0 ${W} ${H}"><line class="mid" x1="0" x2="${W}" y1="${mid}" y2="${mid}"/>${bars}<line class="cur" x1="${(R.ply / n) * W}" x2="${(R.ply / n) * W}" y1="0" y2="${H}"/></svg>
+      <svg viewBox="0 0 ${W} ${H}"><line class="mid" x1="0" x2="${W}" y1="${mid}" y2="${mid}"/>${bars}</svg>
       <div class="tip" hidden></div></div>
       <p class="field-note">Lowest clock: ${esc(res.players.w.name)} ${low('w')}, ${esc(res.players.b.name)} ${low('b')}.</p></figure>`;
   }
 
+  function bestText(res, p) {
+    if (!p.bestSan || p.best === p.u) return '';
+    return `<b>${esc(p.bestSan)}</b>${p.bestLine?.length > 1 ? `, with ${esc(lineText(res, p.i, p.bestLine))}` : ''}`;
+  }
+
+  function explainMove(res, p) {
+    const mover = colorName(p.mover), them = colorName(p.mover === 'w' ? 'b' : 'w');
+    const best = bestText(res, p);
+    const x = p.inputs || {};
+    switch (p.kind) {
+      case 'brilliant': {
+        const s = p.sac;
+        const what = s ? `the ${PIECE[s.piece] || 'piece'} on ${s.sq}` : 'material';
+        return `${mover} gives up ${what}, and it holds up: ${p.best === p.u ? 'this is Stockfish\'s first choice' : 'it is as good as Stockfish\'s first choice'}.`;
+      }
+      case 'great': {
+        const band = (e) => (e >= 0.7 ? 2 : e < 0.3 ? 0 : 1);
+        const turned = x.epSecond != null && band(x.epBefore) !== band(x.epSecond);
+        const keeps = x.epBefore >= 0.7 ? `keeps ${mover} winning` : x.epBefore >= 0.3 ? `keeps ${mover} in the game` : `keeps ${mover}'s hopes alive`;
+        return `${turned ? `The only move that ${keeps}` : 'Far stronger than anything else'}${p.secondSan ? `: the next best, ${esc(p.secondSan)}, would drop ${mover}'s chances to ${pct(winPercent(p.second.score))}` : ''}.`;
+      }
+      case 'tricky':
+        return `Not quite the best${best ? ` (${best} was)` : ''}, but it sets ${them} a problem: ${p.answer ? `only ${esc(p.answer)} keeps ${them} afloat` : `${them} has just one good answer`}, and the natural replies go wrong.`;
+      case 'best': return 'Stockfish\'s choice.';
+      case 'excellent': return best ? `Nearly as good as Stockfish's choice, ${best}.` : 'Nearly as good as Stockfish\'s choice.';
+      case 'good': return best ? `A sound move. Stockfish preferred ${best}.` : 'A sound move.';
+      case 'book': {
+        const o = res.openings?.[p.ply];
+        return `A known opening move${o ? `: ${esc(openingText(o))}${o.exact ? '' : ' (out of the named lines)'}` : ''}.`;
+      }
+      case 'forced': return 'The only legal move.';
+      case 'miss': {
+        const prev = p.i > 0 ? res.per[p.i - 1] : null;
+        return `${prev ? `${them} had just slipped with ${esc(moveLabel(res, prev.i))}, and ` : ''}${best ? `${best} would have kept ${mover} winning` : `${mover} had a winning chance here`}. After this, ${mover}'s chances are back to ${pct(p.wa)}.`;
+      }
+      default: {
+        let t = p.why?.text ? `${esc(p.why.text)} ` : '';
+        t += `<span class="muted">${mover}'s winning chances ${pct(p.wb)} → ${pct(p.wa)}.${best ? ` Best was ${best}.` : ''}</span>`;
+        return t;
+      }
+    }
+  }
+
+  const scOf = (l) => (l.mate != null ? { mate: l.mate } : { cp: l.cp ?? 0 });
+  const flip = (sc) => (sc.mate != null ? { mate: -sc.mate } : { cp: -(sc.cp ?? 0) });
+
+  function job(key, fn) {
+    R.want?.add(key);
+    if (R.jobs.has(key)) return R.jobs.get(key);
+    const j = { status: 'running', value: null };
+    R.jobs.set(key, j);
+    const res = R.result;
+    (R.chain = (R.chain || Promise.resolve()).then(async () => {
+      if (R.result !== res) { j.status = 'failed'; return; }
+      if (R.want && !R.want.has(key)) { R.jobs.delete(key); return; }
+      try { j.value = await fn(); j.status = 'done'; } catch { j.status = 'failed'; }
+      if (R.result === res && !R.retry) renderOut();
+    }));
+    return j;
+  }
+
+  function explainFor(res, p) {
+    if (p.exp) return p.exp;
+    const fen = res.positions[p.i], after = res.positions[p.i + 1];
+    const e0 = res.evals?.[p.i], e1 = res.evals?.[p.i + 1];
+    const them = p.mover === 'w' ? 'b' : 'w';
+    const prev = p.i > 0 ? { fen: res.positions[p.i - 1], u: res.per[p.i - 1].u } : null;
+    const nar = (from, l, side, pr) => (l?.pv?.length ? narrateLine(from, l.pv, { replay: ctx.replay, info, score: scOf(l), side, prev: pr }) : null);
+    const out = { does: describeMove(fen, { u: p.u, s: p.san, fen: after }, info).text };
+    out.best = nar(fen, e0?.lines?.[0], p.mover, prev);
+    out.second = nar(fen, e0?.lines?.[1], p.mover, prev);
+    out.reply = nar(after, e1?.lines?.[0], them, { fen, u: p.u });
+    out.reply2 = nar(after, e1?.lines?.[1], them, { fen, u: p.u });
+    out.notes = positionNotes(after);
+    p.exp = out;
+    return out;
+  }
+
+  function lineHtml(nar, title = '') {
+    if (!nar) return '';
+    const id = R.lineReg.push(nar) - 1;
+    const fen = nar.steps[0].before;
+    const parts = fen.split(' ');
+    let ply = parts[1] === 'b' ? 1 : 0;
+    const base = +(parts[5] || 1) || 1;
+    const chips = nar.moves.map((m, k) => {
+      const num = base + Math.floor(ply / 2);
+      const label = ply % 2 === 0 ? `${num}. ${m.s}` : k === 0 ? `${num}… ${m.s}` : m.s;
+      ply++;
+      const on = R.explore?.line === nar.moves && R.explore.k === k;
+      return `<button class="rv-chip${on ? ' on' : ''}" data-xl="${id}:${k}" aria-label="Show the position after ${esc(label)}">${esc(label)}</button>`;
+    }).join('');
+    const ev = nar.score ? `<span class="rv-line-ev">${esc(scoreText(nar.score, nar.side))}</span>` : '';
+    return `<div class="rv-line">${title ? `<p class="rv-line-title">${title}</p>` : ''}<div class="rv-chips">${ev}${chips}</div><p class="rv-line-text">${esc(nar.text)}</p></div>`;
+  }
+
+  function acceptHtml(res, p) {
+    const s = p.sac;
+    if (!s) return '';
+    const after = res.positions[p.i + 1];
+    const them = colorName(p.mover === 'w' ? 'b' : 'w');
+    const takes = info(after).legal.filter((m) => m.u.slice(2, 4) === s.sq);
+    if (!takes.length) return '';
+    const pv = res.evals?.[p.i + 1]?.lines?.[0]?.pv || [];
+    if (pv[0] && pv[0].slice(2, 4) === s.sq) {
+      const nar = narrateLine(after, pv, { replay: ctx.replay, info, score: flip(scOf(res.evals[p.i + 1].lines[0])), side: p.mover, prev: { fen: res.positions[p.i], u: p.u } });
+      return lineHtml(nar, `If ${them} takes the ${PIECE[s.piece]}`);
+    }
+    const map = mapOf(after);
+    const take = takes.map((m) => ({ ...m, v: ({ p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 })[(map.get(m.u.slice(0, 2)) || 'k').toLowerCase()] })).sort((a, b) => a.v - b.v)[0];
+    const r = ctx.apply(after, take.u);
+    if (!r.ok) return '';
+    const j = job(`accept|${r.fen}`, async () => lineOf(r.fen, { nodes: Math.min(600000, res.nodes || 400000) }));
+    if (j.status === 'running') return `<p class="rv-line-title muted">If ${them} takes the ${PIECE[s.piece]} (${esc(sanLine(after, [{ s: r.san }]))}): Stockfish is looking…</p>`;
+    if (j.status !== 'done' || !j.value?.pv?.length) return '';
+    const nar = narrateLine(r.fen, j.value.pv, { replay: ctx.replay, info, score: j.value.score, side: p.mover, prev: { fen: after, u: take.u } });
+    if (!nar) return '';
+    return `<p class="rv-line-title">If ${them} takes the ${PIECE[s.piece]} with ${esc(sanLine(after, [{ s: r.san }]))}:</p>${lineHtml(nar)}`;
+  }
+
+  function bookHtml(res, p) {
+    const fen = res.positions[p.i];
+    const list = (res.book?.moves(fen) || []).filter((x) => x.n >= 2).sort((a, b) => b.n - a.n);
+    if (!list.length) return '';
+    const total = list.reduce((a, x) => a + x.n, 0);
+    const top = list.slice(0, 4).map((x) => {
+      const san = ctx.replay(fen, [x.u])[0]?.s;
+      return san ? `${x.u === p.u ? '<b>' : ''}${esc(san)}${x.u === p.u ? '</b>' : ''} ${Math.round((x.n / total) * 100)}%` : null;
+    }).filter(Boolean);
+    const here = list.find((x) => x.u === p.u);
+    return `<p class="rv-book">In the masters' games here: ${top.join(' · ')}${here ? '' : ` (${esc(p.san)} isn't among them)`}.</p>`;
+  }
+
+  function deepHtml(res, p) {
+    const fen = res.positions[p.i];
+    const head = `<details class="rv-deep"${R.deepOpen ? ' open' : ''}><summary>Stockfish's top lines before ${esc(moveLabel(res, p.i))}</summary>`;
+    if (!R.deepOpen) return head + '</details>';
+    if (info(fen).legal.length < 2) return head + '<p class="muted small">Only one legal move here.</p></details>';
+    const j = job(`deep|${fen}`, async () => linesOf(fen, { nodes: Math.max(300000, res.nodes || 400000), multipv: 3 }));
+    if (j.status === 'running') return head + '<p class="muted small">Stockfish is looking at the three best moves…</p></details>';
+    if (j.status !== 'done') return head + '<p class="muted small">Stockfish couldn\'t finish that look.</p></details>';
+    const prev = p.i > 0 ? { fen: res.positions[p.i - 1], u: res.per[p.i - 1].u } : null;
+    const nars = j.value.map((l) => narrateLine(fen, l.pv, { replay: ctx.replay, info, score: l.score, side: p.mover, prev }));
+    const rows = j.value.map((l, n) => {
+      const nar = nars[n];
+      if (!nar) return '';
+      const played = l.pv[0] === p.u ? ' (the move played)' : '';
+      return lineHtml(nar, `${['Best', 'Second best', 'Third best'][n] || 'Next'}: ${esc(sanLine(fen, nar.moves, 1))}${played}`);
+    }).join('');
+    const playedIn = j.value.some((l) => l.pv[0] === p.u);
+    return head + optionsHtml(j.value, nars, p) + rows + (playedIn ? '' : `<p class="muted small">${esc(p.san)}, the move played, isn't among them.</p>`) + '</details>';
+  }
+
+  function optionsHtml(lines, nars, p) {
+    const t = compareOptions(lines, nars.map((x) => x?.moves?.[0]?.s), p.mover);
+    return t ? `<p class="rv-why">${esc(t)}</p>` : '';
+  }
+
+  function notesHtml(res, p, x) {
+    const list = x.notes.filter((n) => n.w >= 8).slice(0, 5);
+    if (!list.length) return '';
+    return `<details class="rv-notes"${R.notesOpen ? ' open' : ''}><summary>The position after ${esc(moveLabel(res, p.i))}</summary><ul>${list.map((n) => `<li>${esc(n.text)}.</li>`).join('')}</ul></details>`;
+  }
+
+  function positionalProblem(res, p, x) {
+    const mover = colorName(p.mover), them = colorName(p.mover === 'w' ? 'b' : 'w');
+    const f = x.reply?.steps?.[0];
+    const facts = explainFacts(res, p);
+    const bits = [];
+    const lead = res.whiteScore[p.i] && res.whiteScore[p.i + 1] ? `${scoreText(p.before, p.mover)} → ${scoreText(p.after, p.mover)}` : '';
+    if (facts?.weakens?.length) {
+      const sq = facts.weakens;
+      const lands = x.reply?.steps?.find((st) => st.side !== p.mover && sq.includes(st.to));
+      bits.push(`${p.san} gives up control of ${sq.join(' and ')} for good${lands ? `, and ${them}'s ${PIECE[lands.f?.piece] || 'piece'} settles on ${lands.to} (${lands.label})` : ''}`);
+    } else if (facts?.cover) bits.push(`${p.san} loosens the pawns in front of ${mover}'s king`);
+    else if (facts?.retreat) bits.push(`${p.san} is too passive`);
+    if (f && !bits.some((b) => b.includes(f.label))) {
+      const ph = f.f ? factPhrases(f.f, { limit: 2 }) : [];
+      bits.push(`${them} answers ${f.label}${ph.length ? `, which ${andList2(ph)}` : ''}`);
+    }
+    const tail = x.reply?.ev ? `; after that ${x.reply.ev}` : '';
+    return `${bits.length ? bits.join('. ') : `${p.san} lets ${them} improve`}${tail}${lead ? ` (${lead})` : ''}.`;
+  }
+
+  function explainFacts(res, p) {
+    return moveFacts(res.positions[p.i], p.u, res.positions[p.i + 1], info(res.positions[p.i + 1]));
+  }
+
+  function sectionsHtml(res, p) {
+    const x = explainFor(res, p);
+    const kind = p.kind;
+    const them = colorName(p.mover === 'w' ? 'b' : 'w');
+    const out = [`<p class="rv-does">${esc(x.does)}</p>`];
+    const mainLine = x.reply ? lineHtml(x.reply, `What ${them} does next, according to Stockfish`) : '';
+    if (ERRORS.has(kind)) {
+      const concrete = p.why?.text && p.why.motif !== 'positional';
+      if (kind === 'miss') out.push(`<p class="rv-why"><b>The problem:</b> ${explainMove(res, p)}${concrete ? ` ${esc(p.why.text)}` : ''}</p>`);
+      else if (concrete) out.push(`<p class="rv-why"><b>The problem:</b> ${esc(p.why.text)}</p>`);
+      else out.push(`<p class="rv-why"><b>The problem:</b> ${esc(positionalProblem(res, p, x))}</p>`);
+      out.push(`<p class="muted small">${colorName(p.mover)}'s winning chances: ${pct(p.wb)} before the move, ${pct(p.wa)} after it.</p>`);
+      out.push(x.reply ? lineHtml(x.reply, `How ${them} makes the most of it`) : '');
+      if (x.best && p.best !== p.u) out.push(lineHtml(x.best, `Better was ${esc(p.bestSan || x.best.moves[0].s)}`));
+    } else if (kind === 'brilliant') {
+      out.push(`<p class="rv-why">${explainMove(res, p)}</p>`);
+      out.push(acceptHtml(res, p));
+      out.push(mainLine);
+    } else if (kind === 'great') {
+      out.push(`<p class="rv-why">${explainMove(res, p)}</p>`);
+      if (x.second) out.push(lineHtml(x.second, `Why not ${esc(x.second.moves[0].s)}?`));
+      out.push(mainLine);
+    } else if (kind === 'tricky') {
+      out.push(`<p class="rv-why">${explainMove(res, p)}</p>`);
+      if (x.reply2) out.push(lineHtml(x.reply2, `The trap: if ${them} plays ${esc(x.reply2.moves[0].s)}`));
+      if (x.reply) out.push(lineHtml(x.reply, `The only good answer: ${esc(x.reply.moves[0].s)}`));
+      if (x.best && p.best !== p.u) out.push(lineHtml(x.best, `Stockfish's choice was ${esc(p.bestSan || x.best.moves[0].s)}`));
+    } else if (kind === 'book') {
+      out.push(`<p class="rv-why">${explainMove(res, p)}</p>`, bookHtml(res, p), mainLine);
+    } else if (kind === 'forced') {
+      out.push(`<p class="rv-why">${explainMove(res, p)}</p>`, mainLine);
+    } else {
+      out.push(mainLine);
+      if (kind !== 'best' && x.best && p.best !== p.u) out.push(lineHtml(x.best, `Stockfish's choice was ${esc(p.bestSan || x.best.moves[0].s)}`));
+    }
+    out.push(deepHtml(res, p), notesHtml(res, p, x));
+    return out.join('');
+  }
+
+  function exploreBar() {
+    if (!R.explore) return '';
+    const L = R.explore;
+    return `<div class="rv-explore" role="status"><span>On the board: ${esc(sanLine(L.fen, L.line, L.k + 1))}</span><span class="row"><button data-rv="xprev" aria-label="Back one move">←</button><button data-rv="xnext" aria-label="Forward one move">→</button><button data-rv="unexplore">Back to the game</button></span></div>`;
+  }
+
   function currentHtml(res) {
     if (R.retry) return retryHtml(res);
-    if (R.ply === 0) return `<div class="rv-now"><p><strong>Start of the game.</strong> Step through with ← and →, or click a move or the graph.</p></div>`;
+    if (R.ply === 0) return `<div class="rv-now"><p><strong>Start of the game.</strong> Step through with ← and →, jump between key moves, or click any move.</p></div>`;
     const p = res.per[R.ply - 1];
+    const kind = p.kind || 'good';
     const o = res.openings?.[R.ply];
-    const opening = o ? `<p class="rv-opening${o.exact ? '' : ' past'}">${esc(openingText(o))}${o.exact ? '' : ` <span class="muted">· out of the named lines since ${esc(moveLabel(res, o.at))}</span>`}</p>` : '';
+    const opening = o && (kind === 'book' || p.i === res.lastBook) ? '' : o ? `<p class="rv-opening${o.exact ? '' : ' past'}">${esc(openingText(o))}${o.exact ? '' : ` <span class="muted">· out of the named lines since ${esc(moveLabel(res, Math.max(0, o.at - 1)))}</span>`}</p>` : '';
     const mated = info(res.positions[R.ply]).outcome?.kind === 'checkmate';
     const mate = mated ? mateName(res.positions[R.ply]) : null;
     const ev = res.whiteScore[R.ply];
-    const kind = p.kind;
-    let text = '';
-    const mover = colorName(p.mover);
-    if (p.tag) {
-      text = p.why?.text ? `${esc(p.why.text)} ` : '';
-      text += `<span class="muted">${mover}'s winning chances ${pct(p.wb)} → ${pct(p.wa)}.`;
-      if (p.bestSan) text += ` Best was <b>${esc(p.bestSan)}</b>${p.bestLine?.length > 1 ? `, with ${esc(lineText(res, p.i, p.bestLine))}` : ''}.`;
-      text += '</span>';
-    } else if (kind === 'great') {
-      const sec = p.second?.u ? ctx.replay(res.positions[p.i], [p.second.u])[0]?.s : null;
-      text = `The only good move here${sec ? `: the next best, ${esc(sec)}, would have dropped ${mover}'s chances to ${pct(winPercent(p.second.score))}` : ''}.`;
-    } else if (kind === 'book') text = 'A move strong players play in this position.';
-    else if (kind === 'best') text = 'Stockfish\'s choice too.';
-    else if (p.bestSan) text = `A fine move. Stockfish slightly preferred <b>${esc(p.bestSan)}</b>.`;
-    const clock = p.spent != null ? ` <span class="muted">· took ${clockText(p.spent)}${p.left != null ? `, ${clockText(p.left)} left` : ''}</span>` : '';
-    const retry = p.tag ? `<button data-rv="retry">Find a better move</button>` : '';
-    const threat = threatHtml(res);
+    const clock = p.spent != null ? ` <span class="muted small">· took ${clockText(p.spent)}${p.left != null ? `, ${clockText(p.left)} left` : ''}</span>` : '';
+    const buttons = [
+      ERRORS.has(kind) ? '<button data-rv="retry">Retry</button>' : '',
+      p.best && p.best !== p.u ? `<button data-rv="best" aria-pressed="${R.showBest}">${R.showBest ? 'Hide the best move' : 'Show the best move'}</button>` : '',
+      '<button data-rv="play">Play on from here</button>',
+    ].join('');
     const mateLine = mate ? `<p class="rv-mate"><b>${esc(mate.name)}.</b> ${esc(mate.about)}${mate.theme ? ` <button class="linkish" data-rv-theme="${esc(mate.theme)}">Practise this pattern</button>` : ''}</p>` : '';
-    return `<div class="rv-now k-${kind || 'none'}">
-      ${opening}<p><strong>${esc(moveLabel(res, p.i))}${GLYPH[p.tag] || ''}</strong> ${kind ? `<span class="rv-kind k-${kind}">${KIND_NAME[kind]}</span>` : ''} <span class="rv-ev">${mated ? 'Checkmate' : esc(formatEval(ev))}</span>${clock}</p>
-      ${mateLine}<p>${text}</p>${threat}
-      <div class="row">${retry}<button data-rv="play">Play on from here</button></div></div>`;
+    return `<div class="rv-now" style="--k:${CLASS_COLOR[kind]}">
+      <p class="rv-head">${classIcon(kind, 24)}<span><strong>${esc(moveLabel(res, p.i))}</strong> ${VERB[kind]}</span><span class="rv-ev">${mated ? 'Checkmate' : esc(formatEval(ev))}</span>${clock}</p>
+      ${opening}${mateLine}${exploreBar()}${sectionsHtml(res, p)}${threatHtml(res)}
+      <div class="row">${buttons}</div></div>`;
   }
 
   function threatHtml(res) {
@@ -508,6 +950,12 @@ export function createReview(ctx) {
     }).join(' ');
   }
 
+  function isKey(res, p) {
+    if (!p) return false;
+    if (R.opt.keyFor !== 'both' && R.opt.keyFor !== p.mover) return false;
+    return KEY_KINDS.has(p.kind) || p.i === res.lastBook;
+  }
+
   function movesHtml(res) {
     const parts = res.positions[0].split(' ');
     let num = +(parts[5] || 1);
@@ -516,11 +964,25 @@ export function createReview(ctx) {
     res.per.forEach((p, i) => {
       if (turn === 'w') html += `<span class="n">${num}.</span>`;
       else if (i === 0) html += `<span class="n">${num}.</span><span class="muted">…</span>`;
-      html += `<button data-ply="${i + 1}" class="${i + 1 === R.ply ? 'cur ' : ''}${p.kind ? 'k-' + p.kind : ''}">${esc(p.san)}${GLYPH[p.tag] || (p.kind === 'great' ? '!' : '')}</button>`;
+      const key = isKey(res, p);
+      const icon = p.kind && (R.opt.listIcons === 'all' || key) ? classIcon(p.kind, 15) : '<span class="cls-gap"></span>';
+      html += `<button data-ply="${i + 1}" class="${i + 1 === R.ply ? 'cur ' : ''}${key && KEY_KINDS.has(p.kind) ? 'key' : ''}" style="--k:${CLASS_COLOR[p.kind] || 'currentColor'}" aria-label="${esc(moveLabel(res, i))}, ${CLASSES[p.kind]?.name || ''}">${icon}<span>${esc(p.san)}</span></button>`;
       if (turn === 'b') num++;
       turn = turn === 'w' ? 'b' : 'w';
     });
     return `<div class="movelist rv-moves" id="rvMoves">${html}</div>`;
+  }
+
+  function settingsHtml() {
+    const seg = (id, attr, value, opts) => `<div class="seg" id="${id}">${opts.map(([v, label]) => `<button data-${attr}="${v}" aria-selected="${value === v}">${label}</button>`).join('')}</div>`;
+    return `<details class="rv-settings"${R.settingsOpen ? ' open' : ''}><summary>Review settings</summary>
+      <div class="checks">
+        <label><input type="checkbox" data-rv-opt="arrows"${R.opt.arrows ? ' checked' : ''}> Arrow for the better move on mistakes</label>
+        <label><input type="checkbox" data-rv-opt="badge"${R.opt.badge ? ' checked' : ''}> Each move's icon on the board</label>
+      </div>
+      <div class="field"><span>Key moves for</span>${seg('rvKeyFor', 'keyfor', R.opt.keyFor, [['both', 'Both sides'], ['w', 'White'], ['b', 'Black']])}</div>
+      <div class="field"><span>Icons in the move list</span>${seg('rvListIcons', 'icons', R.opt.listIcons, [['all', 'Every move'], ['key', 'Key moves only']])}</div>
+    </details>`;
   }
 
   function momentsHtml(res) {
@@ -528,34 +990,21 @@ export function createReview(ctx) {
     const items = res.moments.map((m) => {
       const p = res.per[m.i];
       const who = colorName(p.mover);
-      return `<button data-ply="${p.ply}"><span class="who">${esc(moveLabel(res, p.i))}${GLYPH[p.tag] || ''}</span><span class="sub">${p.why?.text ? esc(p.why.text) + ' ' : ''}${who}'s ${p.tag}: ${pct(p.wb)} → ${pct(p.wa)}${p.bestSan ? ` · best was ${esc(p.bestSan)}` : ''}</span></button>`;
+      return `<button data-ply="${p.ply}"><span class="who">${classIcon(p.kind, 16)} ${esc(moveLabel(res, p.i))}${nag(p)}</span><span class="sub">${p.why?.text ? esc(p.why.text) + ' ' : ''}${who}'s ${CLASSES[p.kind]?.name.toLowerCase() || p.tag}: ${pct(p.wb)} → ${pct(p.wa)}${p.bestSan ? ` · best was ${esc(p.bestSan)}` : ''}</span></button>`;
     }).join('');
     return `<div><h3 class="rv-h">Where the game turned</h3><div class="import-list rv-moments">${items}</div></div>`;
   }
 
-  function phaseHtml(res) {
-    const row = (ph, name) => {
-      const cell = (c) => {
-        const s = res.sides[c].phases[ph];
-        return s ? `<td>${s.acc.toFixed(0)}%${s.errors ? ` <span class="k-blunder">· ${s.errors} error${s.errors > 1 ? 's' : ''}</span>` : ''}</td>` : '<td class="muted">–</td>';
-      };
-      return `<tr><th scope="row">${name}</th>${cell('w')}${cell('b')}</tr>`;
-    };
-    return `<div><h3 class="rv-h">By phase <span class="muted small">(average move accuracy; errors are mistakes and blunders)</span></h3>
-      <table class="rv-table"><thead><tr><th></th><th>${esc(res.players.w.name)}</th><th>${esc(res.players.b.name)}</th></tr></thead>
-      <tbody>${row('opening', 'Opening')}${row('middlegame', 'Middlegame')}${row('endgame', 'Endgame')}</tbody></table></div>`;
-  }
-
   function practiceHtml(res) {
     const side = R.practiceSide || res.me;
-    const count = (c) => res.per.filter((p) => p.mover === c && (p.tag === 'mistake' || p.tag === 'blunder')).length;
+    const count = (c) => res.per.filter((p) => p.mover === c && isError(p)).length;
     const pick = res.me ? '' : `<div class="seg" id="rvSide" aria-label="Your side">
       <button data-side="w" aria-selected="${side === 'w'}">I was White (${count('w')})</button>
       <button data-side="b" aria-selected="${side === 'b'}">I was Black (${count('b')})</button></div>`;
     const n = side ? count(side) : null;
     const kept = res.collected ? `<p class="field-note">${res.collected} position${res.collected === 1 ? '' : 's'} from this game ${res.collected === 1 ? 'was' : 'were'} added to Train → From your games (a win to convert, or a draw to hold).</p>` : '';
     return `<div class="rv-practice"><h3 class="rv-h">Learn from the mistakes</h3>${kept}
-      <p class="field-note">Each mistake and blunder becomes a puzzle in Puzzles → My mistakes: find the move you missed. Puzzles you get right come back less often; ones you miss come back soon.</p>
+      <p class="field-note">Each mistake, miss and blunder becomes a puzzle in Puzzles → My mistakes: find the move you missed. Puzzles you get right come back less often; ones you miss come back soon.</p>
       ${pick}<div class="row"><button class="primary" data-rv="practice"${side && n ? '' : ' disabled'}>${side ? (n ? `Add ${n} position${n === 1 ? '' : 's'} to My mistakes` : 'No mistakes to practise') : 'Pick your side first'}</button></div></div>`;
   }
 
@@ -580,7 +1029,7 @@ export function createReview(ctx) {
       const k = plyAt(e);
       const p = k > 0 ? res.per[k - 1] : null;
       const r = el.getBoundingClientRect();
-      let text = k === 0 ? 'Start' : `${moveLabel(res, k - 1)}${GLYPH[p.tag] || ''}`;
+      let text = k === 0 ? 'Start' : `${moveLabel(res, k - 1)}${nag(p)}${p?.kind ? ` · ${CLASSES[p.kind].name}` : ''}`;
       if (el.classList.contains('rv-clock')) text += p?.spent != null ? ` · took ${clockText(p.spent)} · ${clockText(p.left)} left` : '';
       else text += ` · ${formatEval(res.whiteScore[k])} · White ${pct(res.whiteWin[k])}`;
       tip.textContent = text;
@@ -589,7 +1038,7 @@ export function createReview(ctx) {
       tip.style.left = `${Math.max(0, Math.min(r.width - tip.offsetWidth, xpx - tip.offsetWidth / 2))}px`;
     });
     el.addEventListener('pointerleave', () => { tip.hidden = true; });
-    el.addEventListener('click', (e) => go(plyAt(e)));
+    el.addEventListener('click', (e) => go(plyAt(e), true));
   }
 
   function renderBoard() {
@@ -607,6 +1056,18 @@ export function createReview(ctx) {
       return;
     }
     if (R.retry) return renderRetryBoard(res);
+    if (R.explore) {
+      const L = R.explore, m = L.line[L.k];
+      board.mode = 'view';
+      board.setLegal(null);
+      board.setMarks({});
+      board.setFen(m.fen, { lastMove: [m.u.slice(0, 2), m.u.slice(2, 4)], check: info(m.fen).check });
+      const nx = L.line[L.k + 1];
+      board.setArrows(nx ? [{ from: nx.u.slice(0, 2), to: nx.u.slice(2, 4), cls: 'a-main', opacity: 0.55 }] : []);
+      ctx.showNavs();
+      ctx.status(`Line: ${sanLine(L.fen, L.line, L.k + 1)}`);
+      return;
+    }
     const fen = res.positions[R.ply];
     const p = R.ply ? res.per[R.ply - 1] : null;
     board.mode = 'view';
@@ -614,14 +1075,14 @@ export function createReview(ctx) {
     board.setMarks({});
     board.setFen(fen, { lastMove: p ? [p.u.slice(0, 2), p.u.slice(2, 4)] : null, check: info(fen).check });
     const arrows = [];
-    if (p && p.tag && p.best) arrows.push({ from: p.best.slice(0, 2), to: p.best.slice(2, 4), cls: 'a-hint' });
+    if (p && p.best && p.best !== p.u && (R.showBest || (R.opt.arrows && ERRORS.has(p.kind)))) arrows.push({ from: p.best.slice(0, 2), to: p.best.slice(2, 4), cls: 'a-hint' });
     const t = R.showThreat ? R.threats.get(fen) : null;
     if (t && t !== 'loading' && t.significant) arrows.push({ from: t.u.slice(0, 2), to: t.u.slice(2, 4), cls: 'a-threat' });
     board.setArrows(arrows);
-    if (p && p.kind) board.setBadges([{ sq: p.u.slice(2, 4), text: GLYPH[p.kind], cls: 'b-' + p.kind }]);
+    if (p && p.kind && R.opt.badge) board.setBadges([{ sq: p.u.slice(2, 4), icon: iconInner(p.kind) }]);
     ctx.showNavs();
     const mate = info(fen).outcome?.kind === 'checkmate';
-    ctx.status(p ? `${moveLabel(res, p.i)}${GLYPH[p.tag] || ''} · ${mate ? 'checkmate' : formatEval(res.whiteScore[R.ply])}` : 'Start of the game');
+    ctx.status(p ? `${moveLabel(res, p.i)}${nag(p)} · ${CLASSES[p.kind]?.name || ''} · ${mate ? 'checkmate' : formatEval(res.whiteScore[R.ply])}` : 'Start of the game');
   }
 
   function renderRetryBoard(res) {
@@ -655,14 +1116,17 @@ export function createReview(ctx) {
       t.cls = 'warn';
       return undo(t, sq);
     }
-    if (u === p.best) return solved(t, sq, `Yes: ${esc(r.san)} is Stockfish's choice.`);
+    if (u === p.best) { R.fixed.set(p.i, 100); return solved(t, sq, `Yes: ${esc(r.san)} is Stockfish's choice.`); }
     t.msg = 'Checking that move…';
     t.cls = 'muted';
     renderOut(); ctx.render();
     try {
       const c = await compareMove({ after: r.fen, overAfter: info(r.fen).outcome, best: p.before, nodes: Math.min(400000, DEPTHS[R.depth].nodes) });
       if (R.retry !== t) return;
-      if (c.drop < 0.06) return solved(t, sq, `Good: ${esc(r.san)} is about as strong as the best move (${esc(p.bestSan)}).`);
+      if (c.drop < 0.06) {
+        R.fixed.set(p.i, Math.max(p.acc, moveAccuracy(p.wb, winPercent(c.score))));
+        return solved(t, sq, `Good: ${esc(r.san)} is about as strong as the best move (${esc(p.bestSan)}).`);
+      }
       t.msg = `${esc(r.san)} isn't it: ${colorName(p.mover)}'s chances would be ${pct(winPercent(c.score))} against ${pct(p.wb)} with the best move. Try again.`;
       t.cls = 'bad';
     } catch {
@@ -676,7 +1140,7 @@ export function createReview(ctx) {
   function solved(t, sq, msg) {
     t.checking = false;
     t.solved = true;
-    t.msg = msg;
+    t.msg = msg + (R.fixed.size ? ' Your accuracy in the report now counts this move.' : '');
     t.cls = 'good';
     t.badges = [{ sq, text: '✓', cls: 'b-right' }];
     renderOut(); ctx.render();
@@ -692,9 +1156,12 @@ export function createReview(ctx) {
     }, 700);
   }
 
-  function go(ply) {
+  function go(ply, toMoves = false) {
     if (!R.result) return;
     R.retry = null;
+    R.showBest = false;
+    R.explore = null;
+    if (toMoves) R.view = 'moves';
     R.ply = Math.max(0, Math.min(R.result.per.length, ply));
     renderOut();
     ctx.render();
@@ -702,26 +1169,81 @@ export function createReview(ctx) {
 
   function nav(where) {
     if (!R.result || R.retry) return false;
+    if (R.explore) {
+      const L = R.explore;
+      const k = { first: -1, prev: L.k - 1, next: L.k + 1, last: L.line.length - 1 }[where];
+      if (k < 0) R.explore = null;
+      else L.k = Math.min(k, L.line.length - 1);
+      renderOut(); ctx.render();
+      return true;
+    }
     const n = R.result.per.length;
-    go({ first: 0, prev: R.ply - 1, next: R.ply + 1, last: n }[where]);
+    go({ first: 0, prev: R.ply - 1, next: R.ply + 1, last: n }[where], true);
     return true;
+  }
+
+  function stepKey(dir) {
+    const res = R.result;
+    const n = res.per.length;
+    for (let k = R.ply + dir; k >= 1 && k <= n; k += dir) if (isKey(res, res.per[k - 1])) return go(k, true);
+    ctx.toast(dir > 0 ? 'No more key moves after this one' : 'No key moves before this one');
+  }
+
+  function jumpTo(kind, side) {
+    const res = R.result;
+    const list = res.per.filter((p) => p.kind === kind && p.mover === side);
+    if (!list.length) return;
+    const next = list.find((p) => p.ply > R.ply && R.view === 'moves') || list[0];
+    go(next.ply, true);
   }
 
   function onClick(e) {
     const tick = e.target.closest('[data-rv-threat]');
     if (tick) { R.showThreat = tick.checked; ctx.store.set('reviewThreats', R.showThreat); renderOut(); ctx.render(); return; }
+    const optBox = e.target.closest('[data-rv-opt]');
+    if (optBox) { R.opt[optBox.dataset.rvOpt] = optBox.checked; saveOpts(); renderOut(); ctx.render(); return; }
+    const keyFor = e.target.closest('#rvKeyFor [data-keyfor]');
+    if (keyFor) { R.opt.keyFor = keyFor.dataset.keyfor; saveOpts(); renderOut(); return; }
+    const icons = e.target.closest('#rvListIcons [data-icons]');
+    if (icons) { R.opt.listIcons = icons.dataset.icons; saveOpts(); renderOut(); return; }
+    const xl = e.target.closest('[data-xl]');
+    if (xl && R.result) {
+      const [id, k] = xl.dataset.xl.split(':').map(Number);
+      const nar = R.lineReg[id];
+      if (nar) { R.explore = { line: nar.moves, fen: nar.steps[0].before, k }; renderOut(); ctx.render(); }
+      return;
+    }
+    const view = e.target.closest('#rvView [data-view]');
+    if (view && R.result) { R.view = view.dataset.view; R.retry = null; renderOut(); ctx.render(); return; }
+    const jump = e.target.closest('[data-rv-jump]');
+    if (jump && R.result) { const [kind, side] = jump.dataset.rvJump.split('|'); jumpTo(kind, side); return; }
     const ply = e.target.closest('[data-ply]');
-    if (ply && R.result) { go(+ply.dataset.ply); return; }
+    if (ply && R.result) { go(+ply.dataset.ply, true); return; }
     const side = e.target.closest('#rvSide [data-side]');
     if (side) { R.practiceSide = side.dataset.side; renderOut(); return; }
     if (e.target.closest('[data-goto-setup-moves]')) { ctx.gotoSetupMoves(); return; }
+    if (e.target.closest('[data-rv-import]')) { ctx.importLink($('reviewPasteText').value); return; }
     const theme = e.target.closest('[data-rv-theme]');
     if (theme) { ctx.practiseTheme(theme.dataset.rvTheme); return; }
     const b = e.target.closest('[data-rv]');
-    if (!b || !R.result) return;
-    const res = R.result;
+    if (!b) return;
     const act = b.dataset.rv;
-    if (act === 'retry') {
+    if (act === 'rerun') { R.pickedAt = Date.now(); run(); return; }
+    if (!R.result) return;
+    const res = R.result;
+    if (act === 'unexplore') { R.explore = null; renderOut(); ctx.render(); return; }
+    if (act === 'xprev' || act === 'xnext') { nav(act === 'xprev' ? 'prev' : 'next'); return; }
+    if (act === 'start') {
+      R.view = 'moves';
+      go(res.lastBook != null ? res.lastBook + 1 : 0, true);
+    } else if (act === 'copy') {
+      ctx.copyMoves(res.game.start, res.game.moves.map((m) => m.s));
+    } else if (act === 'nextkey') stepKey(1);
+    else if (act === 'prevkey') stepKey(-1);
+    else if (act === 'best') {
+      R.showBest = !R.showBest;
+      renderOut(); ctx.render();
+    } else if (act === 'retry') {
       const p = res.per[R.ply - 1];
       R.retry = { i: p.i, msg: null };
       ctx.setOrientation(p.mover === 'w' ? 'white' : 'black');
@@ -741,17 +1263,17 @@ export function createReview(ctx) {
     } else if (act === 'play') {
       ctx.playFrom(res.game.start, res.game.moves.slice(0, R.ply));
     } else if (act === 'practice') {
-      const side = R.practiceSide || res.me;
-      if (!side) return;
+      const mySide = R.practiceSide || res.me;
+      if (!mySide) return;
       const p = res.players;
       const title = `${p.w.name} – ${p.b.name}`;
-      const cards = res.per.filter((x) => x.mover === side && (x.tag === 'mistake' || x.tag === 'blunder') && x.best).map((x) => {
+      const cards = res.per.filter((x) => x.mover === mySide && isError(x) && x.best).map((x) => {
         const good = [x.best];
         if (x.second?.u && chances(x.before) - chances(x.second.score) < 0.05) good.push(x.second.u);
         return {
           fen: res.positions[x.i], playedUci: x.u, played: x.san, best: x.best, bestSan: x.bestSan, good,
-          bestScore: x.before, loss: x.wb - x.wa, tag: x.tag, game: res.game.meta?.url || null, title,
-          move: moveLabel(res, x.i), side, last: x.i > 0 ? res.per[x.i - 1].u : null,
+          bestScore: x.before, loss: x.wb - x.wa, tag: x.tag === 'miss' ? 'mistake' : x.tag, game: res.game.meta?.url || null, title,
+          move: moveLabel(res, x.i), side: mySide, last: x.i > 0 ? res.per[x.i - 1].u : null,
         };
       });
       const added = ctx.addMistakes(cards);
@@ -765,15 +1287,24 @@ export function createReview(ctx) {
     return R.result.whiteScore[R.ply] || null;
   }
 
-  function onShow() { describeSource(); if (!R.run) $('reviewOut').innerHTML = ''; }
+  function onShow() {
+    const n = newest();
+    if (n && n.at > R.pickedAt) R.src = n.src;
+    describeSource();
+    if (!R.run) $('reviewOut').innerHTML = '';
+    else renderOut();
+  }
 
   function bind() {
     $('reviewSrc').addEventListener('click', (e) => {
       const b = e.target.closest('[data-src]');
       if (!b || b.disabled) return;
       R.src = b.dataset.src;
+      R.pickedAt = Date.now();
       describeSource();
+      renderOut();
       ctx.render();
+      if (R.src === 'paste') $('reviewPasteText').focus();
     });
     $('reviewDepth').addEventListener('click', (e) => {
       const b = e.target.closest('[data-depth]');
@@ -783,14 +1314,37 @@ export function createReview(ctx) {
       ctx.setSeg('reviewDepth', 'depth', R.depth);
     });
     ctx.setSeg('reviewDepth', 'depth', R.depth);
-    $('reviewRun').addEventListener('click', run);
+    $('reviewRun').addEventListener('click', () => { R.pickedAt = Math.max(R.pickedAt, Date.now()); run(); });
     $('reviewStop').addEventListener('click', () => { stop(); renderOut(); });
     $('reviewOut').addEventListener('click', onClick);
+    $('reviewOut').addEventListener('toggle', (e) => {
+      if (e.target.matches?.('.rv-settings')) R.settingsOpen = e.target.open;
+      if (e.target.matches?.('.rv-deep') && R.deepOpen !== e.target.open) { R.deepOpen = e.target.open; ctx.store.set('reviewDeep', R.deepOpen); if (R.deepOpen) renderOut(); }
+      if (e.target.matches?.('.rv-notes')) { R.notesOpen = e.target.open; ctx.store.set('reviewNotes', R.notesOpen); }
+    }, true);
     $('reviewWhat').addEventListener('click', onClick);
+    $('reviewPasteNote').addEventListener('click', onClick);
+    let t = null;
+    $('reviewPasteText').addEventListener('input', () => { clearTimeout(t); t = setTimeout(readPaste, 250); });
+    $('reviewPasteText').addEventListener('paste', () => { clearTimeout(t); t = setTimeout(readPaste, 0); });
+    $('reviewPasteClear').addEventListener('click', () => { $('reviewPasteText').value = ''; readPaste(); $('reviewPasteText').focus(); });
+    $('reviewPasteClip').addEventListener('click', async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        $('reviewPasteText').value = text;
+        readPaste();
+      } catch {
+        const note = $('reviewPasteNote');
+        note.className = 'field-note warn';
+        note.textContent = 'This browser didn\'t let the page read the clipboard. Click in the box and paste with Ctrl+V (⌘V on a Mac).';
+        $('reviewPasteText').focus();
+      }
+    });
   }
 
   function reviewNow(src) {
     R.src = src;
+    R.pickedAt = Date.now();
     describeSource();
     run();
   }

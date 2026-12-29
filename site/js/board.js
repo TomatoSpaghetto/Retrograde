@@ -238,6 +238,18 @@ export class Board {
     }
     for (const b of this.badges) {
       const [x, y] = this.xy(b.sq);
+      if (b.icon) {
+        const s = document.createElementNS(NS, 'svg');
+        s.setAttribute('x', (x + 0.585).toFixed(3));
+        s.setAttribute('y', (y + 0.015).toFixed(3));
+        s.setAttribute('width', '0.4');
+        s.setAttribute('height', '0.4');
+        s.setAttribute('viewBox', '0 0 20 20');
+        s.setAttribute('class', 'badge-icon');
+        s.innerHTML = b.icon;
+        this.svg.appendChild(s);
+        continue;
+      }
       const g = document.createElementNS(NS, 'g');
       g.setAttribute('class', 'badge ' + (b.cls || ''));
       const c = document.createElementNS(NS, 'circle');

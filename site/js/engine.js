@@ -51,7 +51,7 @@ export function setEngineWorkerFactory(make) {
 function engineWorkerFactory() {
   if (!workerFactory) {
     workerFactory = (async () => {
-      if (LOCAL_STOCKFISH && !LOCAL_CDN) return (b) => new Worker(VENDOR + b.file);
+      if (LOCAL_STOCKFISH && !LOCAL_CDN) return (b) => new Worker(VENDOR + b.file + (b.wasm ? '#' + encodeURIComponent(b.wasm) : ''));
       const url = URL.createObjectURL(new Blob([CDN_WORKER], { type: 'text/javascript' }));
       return () => new Worker(url);
     })();
@@ -74,11 +74,11 @@ export function engineAvailability() {
       const isolated = !!globalThis.crossOriginIsolated;
       const cores = Math.max(1, navigator.hardwareConcurrency || 4);
       if (customFactory || !LOCAL_STOCKFISH || LOCAL_CDN) return { local: false, full: false, multi: { lite: false, full: false }, isolated, cores };
-      const [fullJs, fullWasm, liteMt, fullMt] = await Promise.all([
+      const [fullJs, fullWasm, liteMt, fullMt, fullMtWasm] = await Promise.all([
         hasFile(BUILDS.full.single), hasFile(BUILDS.full.single.replace(/\.js$/, '.wasm')),
-        hasFile(BUILDS.lite.multi), hasFile(BUILDS.full.multi),
+        hasFile(BUILDS.lite.multi), hasFile(BUILDS.full.multi), hasFile(BUILDS.full.multi.replace(/\.js$/, '.wasm')),
       ]);
-      return { local: true, full: fullJs && fullWasm, multi: { lite: isolated && liteMt, full: isolated && fullMt && fullJs && fullWasm }, isolated, cores };
+      return { local: true, full: fullJs && fullWasm, multi: { lite: isolated && liteMt, full: isolated && fullMt && fullMtWasm && fullJs && fullWasm }, isolated, cores };
     })();
   }
   return availability;
@@ -89,13 +89,79 @@ async function resolveBuild(profile) {
   if (customFactory) return { net: 'lite', multi: false, file: BUILDS.lite.single, threads: 1, fellBack: false };
   const a = await engineAvailability();
   const net = want.net === 'full' && a.full ? 'full' : 'lite';
-  const multi = want.threads > 1 && a.multi[net];
-  return { net, multi, file: BUILDS[net][multi ? 'multi' : 'single'], threads: multi ? want.threads : 1, fellBack: net !== want.net };
+  const multi = a.multi[net] && (want.threads > 1 || net === 'full');
+  return { net, multi, file: BUILDS[net][multi ? 'multi' : 'single'], threads: multi ? Math.max(1, want.threads) : 1, fellBack: net !== want.net };
 }
 
 const downloadSubs = new Set();
 export function onEngineDownload(fn) { downloadSubs.add(fn); return () => downloadSubs.delete(fn); }
-const emitDownload = (p) => { for (const fn of downloadSubs) fn(p); };
+let lastFailure = 0;
+const emitDownload = (p) => {
+  if (p.failed) {
+    if (performance.now() - lastFailure < 10000) return;
+    lastFailure = performance.now();
+  }
+  for (const fn of downloadSubs) fn(p);
+};
+
+const NET_CACHE = 'retrograde-stockfish-net';
+const nets = new Map();
+const expectedBytes = (wasm) => {
+  for (const b of Object.values(BUILDS)) {
+    for (const kind of ['single', 'multi']) if (b[kind].replace(/\.js$/, '.wasm') === wasm) return b.bytes[kind];
+  }
+  return 0;
+};
+
+function fullNet(file) {
+  const wasm = file.replace(/\.js$/, '.wasm');
+  if (!nets.has(wasm)) nets.set(wasm, downloadNet(wasm).catch((err) => { nets.delete(wasm); throw err; }));
+  return nets.get(wasm);
+}
+
+async function downloadNet(wasm) {
+  const url = VENDOR + wasm;
+  const expected = expectedBytes(wasm);
+  let cache = null;
+  try { cache = await caches.open(NET_CACHE); } catch {}
+  if (cache) {
+    try {
+      const hit = await cache.match(url);
+      if (hit) {
+        const blob = await hit.blob();
+        if (blob.size && blob.size === +hit.headers.get('x-net-size') && (!expected || blob.size === expected)) {
+          return URL.createObjectURL(blob.type === 'application/wasm' ? blob : new Blob([blob], { type: 'application/wasm' }));
+        }
+        await cache.delete(url);
+      }
+    } catch {}
+  }
+  const res = await fetch(url);
+  if (!res.ok || !res.body) throw new Error(`the download failed (${res.status})`);
+  const plain = !res.headers.get('content-encoding');
+  const length = plain ? +res.headers.get('content-length') || 0 : 0;
+  const total = expected || length;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let loaded = 0, shown = 0;
+  emitDownload({ net: 'full', loaded, total, percent: 0, done: false });
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    if (performance.now() - shown > 250) {
+      shown = performance.now();
+      emitDownload({ net: 'full', loaded, total, percent: total ? Math.min(1, loaded / total) : 0, done: false });
+    }
+  }
+  if (length && loaded !== length) throw new Error('the download was cut short');
+  const blob = new Blob(chunks, { type: 'application/wasm' });
+  chunks.length = 0;
+  emitDownload({ net: 'full', loaded, total: loaded, percent: 1, done: true });
+  cache?.put(url, new Response(blob, { headers: { 'Content-Type': 'application/wasm', 'x-net-size': String(blob.size) } })).catch(() => {});
+  return URL.createObjectURL(blob);
+}
 
 function parseInfo(line, whiteToMove) {
   const t = line.split(' ');
@@ -149,14 +215,6 @@ export class Engine {
       } catch (err) { reject(err); return; }
       if (gen !== this.gen) { reject(new Error('cancelled')); return; }
       const want = { ...DEFAULT_PROFILE, ...(typeof this.profile === 'function' ? this.profile() : this.profile) };
-      this.build = build;
-      this.worker = make(build);
-      this.listeners.clear();
-      this.uciOptions = {};
-      this.worker.onmessage = (e) => {
-        const line = typeof e.data === 'string' ? e.data : String(e.data ?? '');
-        for (const fn of [...this.listeners]) fn(line);
-      };
       let fell = false;
       const failed = (msg) => {
         if (fell) return;
@@ -172,17 +230,24 @@ export class Engine {
         }
         reject(new Error(msg));
       };
+      if (build.net === 'full' && !customFactory) {
+        try { build.wasm = await fullNet(build.file); } catch (err) {
+          if (gen === this.gen) failed(err?.message || 'the download failed');
+          else reject(new Error('cancelled'));
+          return;
+        }
+        if (gen !== this.gen) { reject(new Error('cancelled')); return; }
+      }
+      this.build = build;
+      this.worker = make(build);
+      this.listeners.clear();
+      this.uciOptions = {};
+      this.worker.onmessage = (e) => {
+        const line = typeof e.data === 'string' ? e.data : String(e.data ?? '');
+        for (const fn of [...this.listeners]) fn(line);
+      };
       this.worker.onerror = (e) => failed(e.message || 'Stockfish failed to load');
       this.listeners.add((line) => { if (line.startsWith('retrograde-error ')) failed(line.slice(17)); });
-      if (build.net === 'full' && typeof MessageChannel !== 'undefined') {
-        const ch = new MessageChannel();
-        ch.port1.onmessage = (e) => {
-          const p = e.data || {};
-          emitDownload({ net: 'full', loaded: p.loaded, total: p.total, percent: p.percent, done: p.percent >= 1 });
-        };
-        this.worker.postMessage('setoption name CanOutputEngineDownloadProgress');
-        this.worker.postMessage({ progressPort: ch.port2 }, [ch.port2]);
-      }
       this.waitFor((l) => l === 'uciok', () => this.send('uci'), (l) => {
         const m = /^option name (.+?) type (\w+)(?: default (\S*))?(?: min (-?\d+))?(?: max (-?\d+))?/.exec(l);
         if (m) this.uciOptions[m[1]] = { type: m[2], def: m[3], min: m[4] != null ? +m[4] : null, max: m[5] != null ? +m[5] : null };

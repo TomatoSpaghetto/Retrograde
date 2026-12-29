@@ -1124,7 +1124,7 @@ async function syncEngineDialog() {
     ? (a.local ? 'The full network isn\'t on this server (fetch-stockfish.sh was run with --lite-only).'
       : 'The full network needs the site\'s own copy of Stockfish (fetch-stockfish.sh, which the GitHub Pages workflow runs). This copy loads Stockfish from a CDN, which only offers the lite build.')
     : s.net === 'full'
-      ? `The official network: the strongest Stockfish. It downloads once (${mb(BUILDS.full.bytes.single)} MB) and then loads from the browser's cache; each running engine uses about 200 MB of memory.`
+      ? `The official network: the strongest Stockfish. It downloads once (${mb(BUILDS.full.bytes.single)} MB) and is then kept in this browser; each running engine uses about 200 MB of memory.`
       : 'Lite loads at once and plays far above any human. Full NNUE is the official network, the strongest Stockfish.';
   const net = s.net === 'full' && a.full ? 'full' : 'lite';
   const multi = a.multi[net];

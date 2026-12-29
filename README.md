@@ -2,7 +2,7 @@
 
 A chess web app, written in Rust (compiled to WebAssembly) with a thin HTML/JS front end.
 
-- **Set up a position** from a screenshot (chess.com, lichess, other sites, books), a photo of a real board (beta), a move list / PGN / FEN, by placing pieces on an editor board, or by **importing a game**: paste a chess.com or lichess game link (or a lichess study), or type a chess.com username to pick one of their recent games.
+- **Set up a position** from a screenshot (chess.com, lichess, other sites, books), a photo of a real board (beta), a move list / PGN / FEN (moves can be run together without spaces, as some sites copy them: `1.e4c52.Nf3e6`), by placing pieces on an editor board, or by **importing a game**: paste a chess.com or lichess game link (or a lichess study), or type a chess.com username to pick one of their recent games.
 - **Play on** from that position against Stockfish 19 (beginner levels, Elo 1400 to 3000, or full strength with the thinking time you choose), against **Maia**, a human-like bot that plays the moves lichess players rated 1100 to 1900 really play, or both sides yourself, with an eval bar, best-move arrow, up to five engine lines searched as deep as you like, hints, and lichess's cloud analysis and endgame tablebases. **Coach me** stops a move that throws away a lot before it's played (and says why, so you can take it back), and **Show threats** says what the opponent would do if it were their move again.
 - **Engine settings** (the Stockfish button at the top): the lite or the full NNUE network, threads, hash, analysis depth, and how deeply games are graded and searched.
 - **Review** a game (imported, pasted or played here): Stockfish grades every move the way lichess does, with each
@@ -126,8 +126,12 @@ cd site && python3 -m http.server 8765
   `site/vendor/stockfish/`; the script also sets `LOCAL_STOCKFISH = true` in `site/js/config.js`. It fetches
   all four builds of Stockfish 19 (about 200 MB; `--lite-only` fetches just the 3.5 MB of lite builds):
   * **Lite** (1.8 MB): a small network; loads at once and plays far above any human.
-  * **Full NNUE** (about 95 MB): the official network, the strongest Stockfish. The browser downloads it once
-    (the engine button shows the progress) and keeps it in its cache. Each running engine needs about 200 MB.
+  * **Full NNUE** (about 95 MB, 80 MB over the wire): the official network, the strongest Stockfish. The page
+    downloads it once (the engine button and the review show the progress), keeps it in the browser's Cache
+    Storage (`retrograde-stockfish-net`; the HTTP cache often won't hold a file this big), and hands the same
+    copy to every engine that needs it. On an isolated page every full-network engine uses the multi-threaded
+    build, even with one thread, so only one of the two 95 MB files is ever fetched. Each running engine needs
+    about 200 MB.
   * Each comes **single-** and **multi-threaded**. Browsers only run the multi-threaded ones on a
     *cross-origin isolated* page. GitHub Pages can't send the headers that make a page isolated, so the
     engine settings offer "Allow multi-threading on this site": that registers `coi-serviceworker.js`, a

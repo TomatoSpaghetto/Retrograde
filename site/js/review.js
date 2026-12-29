@@ -1,4 +1,4 @@
-import { Engine, formatEval } from './engine.js';
+import { Engine, formatEval, onEngineDownload } from './engine.js';
 import { winPercent, moveAccuracy, negateScore, toWhite, judgement, gameAccuracy } from './accuracy.js';
 import { compareMove, chances } from './judge.js';
 import { explainSlip } from './motifs.js';
@@ -168,8 +168,14 @@ function cpOf(s) {
 export function createReview(ctx) {
   const { $, esc, board, info } = ctx;
   const R = { src: 'loaded', depth: ctx.store.get('reviewDepth', 'standard'), run: null, result: null, ply: 0, retry: null, cache: new Map(),
-    showThreat: !!ctx.store.get('reviewThreats', false), threats: new Map() };
+    showThreat: !!ctx.store.get('reviewThreats', false), threats: new Map(), download: null };
   if (!DEPTHS[R.depth]) R.depth = 'standard';
+  onEngineDownload((p) => {
+    R.download = p.failed || p.done ? null : p;
+    if (!R.run || R.run.status !== 'running' || R.result) return;
+    if (!R.download && R.run.done === 0) R.run.t0 = performance.now();
+    renderOut();
+  });
 
   function sourceGame() {
     if (R.src === 'play') {
@@ -347,7 +353,10 @@ export function createReview(ctx) {
       let html;
       if (run.status === 'error') html = `<p class="msg bad">The review stopped: ${esc(run.error)}</p>`;
       else if (run.status === 'stopped') html = `<p class="msg warn">Review stopped after ${run.done} of ${run.total} positions.</p>`;
-      else html = `<div class="progress"><span>Stockfish is looking at position ${run.done} of ${run.total} (${pctDone}%)${eta != null ? ` · about ${eta} s left` : ''} · ${run.engines.length} engine${run.engines.length > 1 ? 's' : ''} in parallel</span><div class="bar"><i style="width:${pctDone}%;animation:none"></i></div></div>`;
+      else if (R.download && run.done === 0) {
+        const d = R.download, mb = (n) => Math.round((n || 0) / 1048576), pct = Math.round((d.percent || 0) * 100);
+        html = `<div class="progress"><span>Downloading Stockfish's full network first: ${mb(d.loaded)} of ${mb(d.total)} MB (${pct}%). It's kept in this browser, so this only happens once; the review starts as soon as it's in.</span><div class="bar"><i style="width:${pct}%;animation:none"></i></div></div>`;
+      } else html = `<div class="progress"><span>Stockfish is looking at position ${run.done} of ${run.total} (${pctDone}%)${eta != null ? ` · about ${eta} s left` : ''} · ${run.engines.length} engine${run.engines.length > 1 ? 's' : ''} in parallel</span><div class="bar"><i style="width:${pctDone}%;animation:none"></i></div></div>`;
       out.innerHTML = html;
       return;
     }

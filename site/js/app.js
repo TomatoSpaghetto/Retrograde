@@ -16,6 +16,8 @@ import { createLessons } from './lessons.js';
 import { createProgress } from './progress.js';
 import { addMistakeCards, lessonProgress } from './puzzles.js';
 import { threatOf } from './threats.js';
+import { loadOpeningNames, openingTrail, openingText } from './opening-names.js';
+import { mateName } from './mates.js';
 import { lineOf, compareMove } from './judge.js';
 import { explainSlip } from './motifs.js';
 import { maiaMove, MAIA_LEVELS } from './maia.js';
@@ -667,7 +669,7 @@ const vsBot = () => S.opp === 'engine' || S.opp === 'maia';
 
 function gameOver(fen) {
   const inf = info(fen);
-  if (inf.outcome?.kind === 'checkmate') return `Checkmate. ${turnName(inf.outcome.winner)} wins.`;
+  if (inf.outcome?.kind === 'checkmate') { const m = mateName(fen); return `Checkmate${m ? `, ${m.phrase}` : ''}. ${turnName(inf.outcome.winner)} wins.`; }
   if (inf.outcome?.kind === 'stalemate') return 'Stalemate. It\'s a draw.';
   if (inf.outcome?.kind === 'insufficient') return 'Draw: neither side can checkmate.';
   if (inf.halfmoves >= 100) return 'Draw by the 50-move rule.';
@@ -711,6 +713,10 @@ function renderPlay() {
   else status = `${turnName(inf.turn)} to move`;
   $('status').textContent = status;
   $('playMoves').innerHTML = moveListHtml(S.game.start, S.game.moves, S.game.ply);
+  const trail = S.openingNames ? openingTrail(S.openingNames, [S.game.start, ...S.game.moves.slice(0, S.game.ply).map((m) => m.fen)]) : [];
+  const o = trail[trail.length - 1];
+  $('playOpening').textContent = o ? openingText(o) + (o.exact ? '' : ' · out of the named lines') : '';
+  $('playOpening').className = 'play-opening' + (o && !o.exact ? ' past' : '');
   const box = $('playMoves');
   const cur = box.querySelector('.cur');
   if (cur) {
@@ -2063,6 +2069,7 @@ async function start() {
   FEAT = JSON.parse(W.features());
   FEAT.guide = FEAT.retro && typeof W.retro_children === 'function' && typeof W.retro_bounds === 'function';
   board = new Board($('board'));
+  loadOpeningNames().then((names) => { S.openingNames = names; if (S.tab === 'play') renderPlay(); });
   board.onEdit = onEdit;
   board.onSquareTap = (sq) => {
     const list = S.reading?.alts?.[sq];

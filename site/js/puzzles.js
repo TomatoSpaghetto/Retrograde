@@ -1,3 +1,4 @@
+import { MATES } from './mates.js';
 const HF = 'https://datasets-server.huggingface.co';
 const DS = 'dataset=Lichess%2Fchess-puzzles&config=default&split=train';
 const ROWS = 6217718;
@@ -30,9 +31,11 @@ export const THEMES = [
   ['opening', 'Opening', 'Tactics from the first moves of the game.'],
 ];
 
-const themeSet = new Set(THEMES.map((t) => t[0]));
+export const MATE_THEMES = Object.values(MATES).filter((m) => m.theme && !THEMES.some((t) => t[0] === m.theme)).map((m) => [m.theme, m.name, m.about]);
+export const themeInfo = (k) => THEMES.find((t) => t[0] === k) || MATE_THEMES.find((t) => t[0] === k) || null;
+const themeSet = new Set([...THEMES, ...MATE_THEMES].map((t) => t[0]));
 export const themeName = (k) => {
-  const known = THEMES.find((t) => t[0] === k)?.[1];
+  const known = themeInfo(k)?.[1];
   if (known) return known;
   const words = k.replace(/([A-Z])/g, ' $1').replace(/(\d+)/g, ' $1').toLowerCase().trim();
   return words.charAt(0).toUpperCase() + words.slice(1);

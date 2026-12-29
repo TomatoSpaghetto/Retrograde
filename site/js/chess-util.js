@@ -91,15 +91,3 @@ export function materialWords(n, captured = null) {
   if (n === 2) return captured === 'r' || captured === 'n' || captured === 'b' ? 'the exchange' : 'two pawns';
   return 'a pawn';
 }
-
-export function backRankWeak(fen, color) {
-  const map = mapOf(fen);
-  const king = [...map].find(([, p]) => p === (color === 'w' ? 'K' : 'k'))?.[0];
-  if (!king) return false;
-  const rank = color === 'w' ? '1' : '8';
-  if (king[1] !== rank) return false;
-  const [f, r] = fr(king);
-  const up = color === 'w' ? 1 : -1;
-  const front = [-1, 0, 1].map((d) => sq(f + d, r + up)).filter(Boolean);
-  return front.every((s) => { const q = map.get(s); return q && colorOf(q) === color; });
-}

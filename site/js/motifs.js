@@ -1,6 +1,14 @@
-import { balance, mapOf, attackers, targetsOf, NAME, VALUE, colorName, other, sideOf, materialWords, backRankWeak } from './chess-util.js';
+import { balance, mapOf, attackers, targetsOf, NAME, VALUE, colorName, other, sideOf, materialWords } from './chess-util.js';
+import { mateName } from './mates.js';
 
 export const lineSans = (moves, n = 4) => moves.slice(0, n).map((m) => m.s).join(' ');
+
+export function matePattern(line, n) {
+  const end = line[2 * n - 2];
+  return end && /#$/.test(end.s) ? mateName(end.fen) : null;
+}
+
+const mateWords = (pattern, n) => (pattern ? `${pattern.phrase} in ${n}` : `mate in ${n}`);
 
 function captured(fenBefore, m) {
   if (!/x/.test(m.s)) return null;
@@ -25,12 +33,12 @@ export function explainSlip({ fen, move, san, mover = sideOf(fen), before, after
 
   if (after?.mate != null && after.mate < 0) {
     const n = -after.mate;
-    const last = replyLine[replyLine.length - 1];
-    const backRank = last && /#$/.test(last.s) && /[QR]/.test(last.s.toUpperCase().charAt(0)) && backRankWeak(replyLine[replyLine.length - 2]?.fen || afterFen, mover);
-    return out('allows-mate', `This allows ${backRank ? 'a back-rank mate' : `mate in ${n}`}: ${lineSans(replyLine, 2 * n - 1)}.`);
+    const pattern = matePattern(replyLine, n);
+    return { ...out('allows-mate', `This allows ${mateWords(pattern, n)}: ${lineSans(replyLine, 2 * n - 1)}.`), mate: pattern?.id || null };
   }
   if (before?.mate != null && before.mate > 0 && !(after?.mate > 0)) {
-    return { motif: 'misses-mate', text: `There was mate in ${before.mate}: ${lineSans(bestLine, 2 * before.mate - 1)}.`, ignoresThreat: false };
+    const pattern = matePattern(bestLine, before.mate);
+    return { motif: 'misses-mate', text: `There was ${mateWords(pattern, before.mate)}: ${lineSans(bestLine, 2 * before.mate - 1)}.`, ignoresThreat: false, mate: pattern?.id || null };
   }
   if (replyLine.length) {
     const bal = balances(replyLine, mover);
@@ -82,7 +90,10 @@ export function describeThreat({ fen, line, score, replay, gain }) {
   const moves = replay(fen, line.slice(0, 6));
   if (!moves.length) return null;
   const first = moves[0];
-  if (score?.mate != null && score.mate > 0) return `threatens mate${score.mate > 1 ? ` in ${score.mate}` : ''}: ${lineSans(moves, 2 * score.mate - 1)}`;
+  if (score?.mate != null && score.mate > 0) {
+    const pattern = matePattern(moves, score.mate);
+    return `threatens ${pattern ? pattern.phrase + (score.mate > 1 ? ` in ${score.mate}` : '') : `mate${score.mate > 1 ? ` in ${score.mate}` : ''}`}: ${lineSans(moves, 2 * score.mate - 1)}`;
+  }
   const bal = moves.map((m) => balance(m.fen, mover));
   const win = Math.max(...bal.filter((_, i) => i % 2 === 0 || i === bal.length - 1)) - balance(fen, mover);
   const settled = bal[bal.length - 1] - balance(fen, mover);

@@ -5,6 +5,8 @@ import { explainSlip } from './motifs.js';
 import { threatOf } from './threats.js';
 import { collectFromReview } from './convert.js';
 import { logActivity } from './plan.js';
+import { loadOpeningNames, openingTrail, openingText } from './opening-names.js';
+import { mateName } from './mates.js';
 
 export const DEPTHS = {
   quick: { label: 'Quick', nodes: 150000 },
@@ -261,7 +263,7 @@ export function createReview(ctx) {
     $('reviewRun').hidden = true;
     $('reviewStop').hidden = false;
     renderOut();
-    const book = await ctx.loadBook();
+    const [book, names] = await Promise.all([ctx.loadBook(), loadOpeningNames()]);
     let next = 0;
     const tick = throttle(() => { if (R.run === runState && runState.status === 'running') renderOut(); }, 250);
     const live = () => R.run === runState && runState.status === 'running';
@@ -288,6 +290,9 @@ export function createReview(ctx) {
     }
     runState.status = 'done';
     R.result = analyse(g, runState.evals, { book, replay: ctx.replay, legalCount: (f) => info(f).legal.length });
+    R.result.openings = openingTrail(names, R.result.positions);
+    const last = R.result.positions[R.result.positions.length - 1];
+    R.result.mate = info(last).outcome?.kind === 'checkmate' ? mateName(last) : null;
     R.result.players = players(g);
     R.result.me = mySide(g);
     R.result.game = g;
@@ -337,7 +342,7 @@ export function createReview(ctx) {
     };
     keepReview({
       id, at: Date.now(), white: p.w.name, black: p.b.name, me: res.me, url: g.meta?.url || null,
-      site: g.meta?.site || null, opening: openingName(g.headers), plies: g.moves.length,
+      site: g.meta?.site || null, opening: res.openings?.[res.openings.length - 1]?.name || openingName(g.headers), plies: g.moves.length,
       result: g.headers?.Result || null, w: side('w'), b: side('b'),
     });
   }
@@ -383,10 +388,14 @@ export function createReview(ctx) {
           <li class="muted">Average centipawn loss ${s.acpl ?? '–'}</li>
         </ul></div>`;
     };
-    const opening = openingName(res.game.headers);
+    const named = res.openings?.[res.openings.length - 1];
+    const opening = named
+      ? `<b>${esc(openingText(named))}</b>${named.at < res.per.length ? ` <span class="muted">(named through ${esc(moveLabel(res, named.at - 1))})</span>` : ''}. `
+      : openingName(res.game.headers) ? `${esc(openingName(res.game.headers))}. ` : '';
     const book = res.bookPly ? `Both sides followed the masters' book for ${res.bookPly} move${res.bookPly === 1 ? '' : 's'} (plies), until ${moveLabel(res, res.bookPly - 1)}.` : '';
+    const end = res.mate ? `<p class="field-note rv-mate">${colorName(res.per[res.per.length - 1].mover)} won with ${esc(res.mate.phrase)} (${esc(moveLabel(res, res.per.length - 1))}). ${esc(res.mate.about)}</p>` : '';
     return `<div class="rv-sum">${side('w')}${side('b')}</div>
-      ${opening || book ? `<p class="field-note">${opening ? esc(opening) + '. ' : ''}${esc(book)}</p>` : ''}`;
+      ${opening || book ? `<p class="field-note">${opening}${esc(book)}</p>` : ''}${end}`;
   }
 
   function moveLabel(res, i) {
@@ -436,6 +445,10 @@ export function createReview(ctx) {
     if (R.retry) return retryHtml(res);
     if (R.ply === 0) return `<div class="rv-now"><p><strong>Start of the game.</strong> Step through with ← and →, or click a move or the graph.</p></div>`;
     const p = res.per[R.ply - 1];
+    const o = res.openings?.[R.ply];
+    const opening = o ? `<p class="rv-opening${o.exact ? '' : ' past'}">${esc(openingText(o))}${o.exact ? '' : ` <span class="muted">· out of the named lines since ${esc(moveLabel(res, o.at))}</span>`}</p>` : '';
+    const mated = info(res.positions[R.ply]).outcome?.kind === 'checkmate';
+    const mate = mated ? mateName(res.positions[R.ply]) : null;
     const ev = res.whiteScore[R.ply];
     const kind = p.kind;
     let text = '';
@@ -454,9 +467,10 @@ export function createReview(ctx) {
     const clock = p.spent != null ? ` <span class="muted">· took ${clockText(p.spent)}${p.left != null ? `, ${clockText(p.left)} left` : ''}</span>` : '';
     const retry = p.tag ? `<button data-rv="retry">Find a better move</button>` : '';
     const threat = threatHtml(res);
+    const mateLine = mate ? `<p class="rv-mate"><b>${esc(mate.name)}.</b> ${esc(mate.about)}${mate.theme ? ` <button class="linkish" data-rv-theme="${esc(mate.theme)}">Practise this pattern</button>` : ''}</p>` : '';
     return `<div class="rv-now k-${kind || 'none'}">
-      <p><strong>${esc(moveLabel(res, p.i))}${GLYPH[p.tag] || ''}</strong> ${kind ? `<span class="rv-kind k-${kind}">${KIND_NAME[kind]}</span>` : ''} <span class="rv-ev">${info(res.positions[R.ply]).outcome?.kind === 'checkmate' ? 'Checkmate' : esc(formatEval(ev))}</span>${clock}</p>
-      <p>${text}</p>${threat}
+      ${opening}<p><strong>${esc(moveLabel(res, p.i))}${GLYPH[p.tag] || ''}</strong> ${kind ? `<span class="rv-kind k-${kind}">${KIND_NAME[kind]}</span>` : ''} <span class="rv-ev">${mated ? 'Checkmate' : esc(formatEval(ev))}</span>${clock}</p>
+      ${mateLine}<p>${text}</p>${threat}
       <div class="row">${retry}<button data-rv="play">Play on from here</button></div></div>`;
   }
 
@@ -701,6 +715,8 @@ export function createReview(ctx) {
     const side = e.target.closest('#rvSide [data-side]');
     if (side) { R.practiceSide = side.dataset.side; renderOut(); return; }
     if (e.target.closest('[data-goto-setup-moves]')) { ctx.gotoSetupMoves(); return; }
+    const theme = e.target.closest('[data-rv-theme]');
+    if (theme) { ctx.practiseTheme(theme.dataset.rvTheme); return; }
     const b = e.target.closest('[data-rv]');
     if (!b || !R.result) return;
     const res = R.result;

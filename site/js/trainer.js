@@ -1,10 +1,11 @@
 import {
-  THEMES, themeName, fetchPuzzles, puzzleState, recordResult, markSeen, wasSeen,
+  THEMES, MATE_THEMES, themeInfo, themeName, fetchPuzzles, puzzleState, recordResult, markSeen, wasSeen,
   dueCards, reviewCard, removeCard, setLessonProgress, PuzzleError,
 } from './puzzles.js';
 import { compareMove, chances } from './judge.js';
 import { winPercent } from './accuracy.js';
 import { logActivity } from './plan.js';
+import { mateName } from './mates.js';
 
 const WOOD_KEY = 'retrograde.wood.v1';
 function woodLoad() { try { return JSON.parse(localStorage.getItem(WOOD_KEY) || 'null'); } catch { return null; } }
@@ -296,6 +297,12 @@ export function createTrainer(ctx) {
     ctx.render();
   }
 
+  function mateNote(fen) {
+    if (info(fen).outcome?.kind !== 'checkmate') return '';
+    const m = mateName(fen);
+    return m ? ` That's ${m.phrase}.` : '';
+  }
+
   function finish(solved) {
     const cur = T.cur;
     cur.done = true;
@@ -312,7 +319,7 @@ export function createTrainer(ctx) {
     }
     if (T.mode === 'wood') {
       if (!cur.failed) woodResult(cur, !cur.hints);
-      say(cur.failed ? 'Solved, though not at the first try.' : cur.hints ? 'Solved with a hint.' : 'Solved!', cur.failed || cur.hints ? 'warn' : 'good');
+      say((cur.failed ? 'Solved, though not at the first try.' : cur.hints ? 'Solved with a hint.' : 'Solved!') + mateNote(cur.fen), cur.failed || cur.hints ? 'warn' : 'good');
       setActions([['next', 'Next']]);
       renderPane();
       ctx.render();
@@ -334,7 +341,7 @@ export function createTrainer(ctx) {
       drillResult(solved && !cur.hints);
     }
     const msg = cur.failed ? 'Solved, though not at the first try.' : cur.hints ? 'Solved with a hint.' : 'Solved!';
-    say(`${msg}${cur.delta != null ? ` ${ratingChange(cur.delta)}` : ''}`, cur.failed || cur.hints ? 'warn' : 'good');
+    say(`${msg}${mateNote(cur.fen)}${cur.delta != null ? ` ${ratingChange(cur.delta)}` : ''}`, cur.failed || cur.hints ? 'warn' : 'good');
     afterPuzzle();
   }
 
@@ -609,8 +616,9 @@ export function createTrainer(ctx) {
       const head = `<div class="pz-rating"><span class="big">${Math.round(r.r)}</span><span class="muted small">puzzle rating${prov ? ' (provisional: settles after a few dozen puzzles)' : ` ± ${Math.round(r.rd * 2)}`}</span></div>`;
       if (T.mode === 'rated') intro.innerHTML = head + diff;
       else {
-        const grid = `<div class="pz-themes">${THEMES.map(([k, name, about]) => `<button data-theme="${k}" title="${esc(about)}" aria-pressed="${T.theme === k}">${esc(name)}</button>`).join('')}</div>`;
-        intro.innerHTML = head + (T.theme ? `<p class="field-note">Theme: <b>${esc(themeName(T.theme))}</b> · ${esc(THEMES.find((t) => t[0] === T.theme)?.[2] || '')}</p>` : '<p class="field-note">Pick a theme.</p>') + grid + diff;
+        const btn = ([k, name, about]) => `<button data-theme="${k}" title="${esc(about)}" aria-pressed="${T.theme === k}">${esc(name)}</button>`;
+        const grid = `<div class="pz-themes">${THEMES.map(btn).join('')}</div><p class="field-note">Mating patterns</p><div class="pz-themes">${MATE_THEMES.map(btn).join('')}</div>`;
+        intro.innerHTML = head + (T.theme ? `<p class="field-note">Theme: <b>${esc(themeName(T.theme))}</b> · ${esc(themeInfo(T.theme)?.[2] || '')}</p>` : '<p class="field-note">Pick a theme.</p>') + grid + diff;
       }
     } else if (T.mode === 'theme' && T.drill) {
       const d = T.drill;

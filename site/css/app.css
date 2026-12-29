@@ -386,3 +386,8 @@ i.sw.s1{background:var(--s1)}i.sw.s2{background:var(--s2)}i.sw.s3{background:var
 #pzMode{flex-wrap:wrap}
 #pzMode button{flex:1 1 30%}
 @media (max-width:520px){.pg-two,.rank-list{grid-template-columns:minmax(0,1fr)}}
+.rv-opening{font-size:13px;font-weight:600;color:var(--accent)}
+.rv-opening.past{color:var(--muted);font-weight:500}
+.rv-mate{font-size:14px}
+.play-opening{margin:0;font-size:13px;font-weight:600;color:var(--accent);min-height:1.3em}
+.play-opening.past{color:var(--muted);font-weight:500}

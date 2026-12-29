@@ -3,7 +3,7 @@
 A chess web app, written in Rust (compiled to WebAssembly) with a thin HTML/JS front end.
 
 - **Set up a position** from a screenshot (chess.com, lichess, other sites, books), a photo of a real board (beta), a move list / PGN / FEN (moves can be run together without spaces, as some sites copy them: `1.e4c52.Nf3e6`), by placing pieces on an editor board, or by **importing a game**: paste a chess.com or lichess game link (or a lichess study), or type a chess.com username to pick one of their recent games.
-- **Play on** from that position against Stockfish 19 (beginner levels, Elo 1400 to 3000, or full strength with the thinking time you choose), against **Maia**, a human-like bot that plays the moves lichess players rated 1100 to 1900 really play, or both sides yourself, with an eval bar, best-move arrow, up to five engine lines searched as deep as you like, hints, and lichess's cloud analysis and endgame tablebases. **Coach me** stops a move that throws away a lot before it's played (and says why, so you can take it back), and **Show threats** says what the opponent would do if it were their move again.
+- **Play on** from that position against Stockfish 19 (beginner levels, Elo 1400 to 3000, or full strength with the thinking time you choose), against **Maia**, a human-like bot that plays the moves lichess players rated 1100 to 1900 really play, or both sides yourself, with an eval bar, best-move arrow, up to five engine lines searched as deep as you like, hints, and lichess's cloud analysis and endgame tablebases. **Coach me** stops a move that throws away a lot before it's played (and says why, so you can take it back), and **Show threats** says what the opponent would do if it were their move again. Above the moves, the name of the opening (and variation) you're in updates with every move, and a checkmate is named by its pattern.
 - **Engine settings** (the Stockfish button at the top): the lite or the full NNUE network, threads, hash, analysis depth, and how deeply games are graded and searched.
 - **Review** a game (imported, pasted or played here): Stockfish grades every move the way lichess does, with each
   side's accuracy, an evaluation graph, the better move and line for every slip, moves that were the only good
@@ -12,12 +12,18 @@ A chess web app, written in Rust (compiled to WebAssembly) with a thin HTML/JS f
   loses material a few moves later, misses a win, ignores the opponent's threat), and "Show threats" draws the
   threat in any position. "Find a better move" lets you retry any slip, your mistakes can be kept as puzzles, and
   positions where you were winning (or holding) but didn't finish the job are kept for Train.
+  As you step through the moves, the review names the opening and variation reached, the way chess.com's analysis
+  does (`B43 · Sicilian Defense: Kan Variation, Knight Variation`, with "out of the named lines since …" once
+  the game leaves them); the summary gives the deepest one the game reached. Positions are matched, not move
+  orders, so a transposition gets its proper name. Checkmates are named by pattern, both the one that ended the
+  game ("Black won with a smothered mate (7… Nf3#)") and the ones in the explanations ("This allows Anastasia's
+  mate in 2: …"), with a link to practise that pattern.
 - **Puzzles** from lichess's full database of 6 million (read on demand, nothing stored in this site): rated
   puzzles at your own puzzle rating (Glicko-2, kept in the browser), 24 themes, Rush against the clock, and
   **My mistakes**: positions from your reviewed games, brought back by spaced repetition, **Streak** (puzzles get
   harder until the first miss) and **Cycles** (the Woodpecker method: one set of 50, 100 or 200 puzzles solved
   again and again, faster each cycle). A move that isn't the solution but wins just as well is accepted without
-  penalty.
+  penalty. Themes include 19 named mating patterns, and a solved puzzle that ends in mate says which one it was.
 - **Train**: a short plan for today (due mistakes, rated puzzles, your weakest theme, an endgame, a game to
   review) with a daily streak, and:
   * **Drills**: *blunder check* (two normal-looking moves, one loses), *what's the threat?*, *find the mistake*
@@ -73,6 +79,8 @@ site/
   js/grader.js, js/accuracy.js   grading, with lichess's accuracy maths
   js/explorer.js                 lichess masters database lookups
   js/book.js, book/masters.json  the opening book (built by tools/build-book.mjs)
+  js/opening-names.js, book/openings.json  opening names by position (built by tools/build-openings.mjs)
+  js/mates.js                    names a checkmate by its pattern
   js/solver-worker.js            runs the solver in a Web Worker
   js/vision-worker.js            runs the image reader in a Web Worker
   vendor/stockfish/              Stockfish 19 WebAssembly builds, lite and full, single- and multi-threaded (GPLv3)
@@ -80,6 +88,7 @@ site/
 tests/ui/                        headless-Chrome tests (puppeteer-core)
 tests/search/                    search-quality benchmarks on real games, run under Node
 tools/build-book.mjs             builds the opening book from PGN files
+tools/build-openings.mjs         builds the opening names from lichess's chess-openings lists
 ```
 
 ## Put it on GitHub Pages
@@ -275,6 +284,7 @@ Tests:
 (cd tests/ui && node imports.mjs <user> <game id>) # importing from chess.com and lichess
 (cd tests/ui && node training.mjs)                 # review, puzzles, lessons, progress
 (cd tests/ui && node training2.mjs)                # coach, threats, Maia, reasons, drills, streak, cycles, openings, lichess sign-in
+(cd tests/ui && node names.mjs)                    # checkmate patterns and opening names, no browser (0.2 s)
 (cd tests/ui && node run-all.mjs)                  # all of the above, three at a time, failures rerun on their own
 (cd tests/search && node bench.mjs --time 60)      # search quality on world-championship and TCEC positions
 ```
@@ -308,7 +318,26 @@ cores. `views.mjs` takes screenshots of views in light or dark mode and at phone
 Stockfish.js is GPLv3 (see `site/vendor/stockfish/LICENSE.txt`). The Maia networks are GPLv3 (CSSLab,
 University of Toronto, github.com/CSSLab/maia-chess); they are downloaded at run time, not stored here.
 `site/js/maia-tables.js` (the network's move list and policy map) is generated from Leela Chess Zero's
-sources (GPLv3, github.com/LeelaChessZero/lc0). The lichess puzzle database is CC0; lichess's API, opening
+sources (GPLv3, github.com/LeelaChessZero/lc0). The opening names (`site/book/openings.json`) come from lichess-org/chess-openings, CC0. The lichess puzzle database is CC0; lichess's API, opening
 explorer and tablebase are used as their terms ask (one request at a time). coi-serviceworker is MIT (Guido
 Zuidhof). Piece artwork is the "cburnett" set by Colin M.L. Burnett (via lichess). shakmaty is GPLv3. The rest
 of this project can be treated as GPLv3 to match.
+
+### Opening names and checkmate patterns
+
+`site/book/openings.json` holds the 3,865 named lines of [lichess's opening list](https://github.com/lichess-org/chess-openings)
+(CC0, ECO codes and names such as "Sicilian Defense: Kan Variation, Knight Variation"), keyed by a hash of the
+position each line reaches, so the review and Play can name any position instantly, transpositions included. To rebuild it after lichess updates the list:
+
+```
+curl -sO https://raw.githubusercontent.com/lichess-org/chess-openings/master/{a,b,c,d,e}.tsv
+node tools/build-openings.mjs site/book/openings.json a.tsv b.tsv c.tsv d.tsv e.tsv
+```
+
+`site/js/mates.js` names a checkmate from the final position alone: where the king is, what gives check, what
+guards the checking piece, and which escape squares are blocked by the king's own pieces or covered by which
+attackers. It knows 30 patterns, from Fool's and Scholar's mate through the classics (back-rank, smothered,
+Anastasia's, Arabian, Boden's, dovetail, epaulette, opera, Greco's, Damiano's, Lolli's, ladder and more) to the
+basic endgame mates. Checked against lichess's own puzzle tags, one rule per pattern agrees with lichess on
+all 200 puzzles tagged with it for 13 of lichess's 19 mate themes, and on 160 to 198 of 200 for five more.
+Lichess's epaulette tag is looser than the textbook pattern used here.

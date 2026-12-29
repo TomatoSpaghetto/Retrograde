@@ -1,5 +1,3 @@
-//! Fast smoke tests (well under a second each). The full suite is `examples/bench.rs`.
-
 use retro::{check_reachability, solve, MatchOptions, Mode, SolveRequest, Status};
 
 fn req(target: &str, mode: Mode) -> SolveRequest {
@@ -55,7 +53,6 @@ fn a_to_b_and_cancel() {
     r.start_fen = Some("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1".into());
     let rep = solve(&r, &mut |_| true).unwrap();
     assert_eq!(rep.shortest_plies, Some(2));
-    // Stopping straight away still returns a well-formed report.
     let r = req("r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4", Mode::Realistic);
     let rep = solve(&r, &mut |_| false).unwrap();
     assert!(rep.message.contains("stopped"));
@@ -75,8 +72,8 @@ fn castling_notes_are_merged() {
 fn oracle_cache_switches_targets() {
     use retro::{children_bounds, feasible_within, lower_bound, Verdict};
     let o = MatchOptions::default();
-    let t1 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w - - 4 4"; // bongcloud x2, 6 plies
-    let t2 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"; // 1.e4 e5, 2 plies
+    let t1 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w - - 4 4";
+    let t2 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
     assert_eq!(lower_bound(None, t1, &o).unwrap(), Some(6));
     assert_eq!(lower_bound(None, t2, &o).unwrap(), Some(2));
     let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";

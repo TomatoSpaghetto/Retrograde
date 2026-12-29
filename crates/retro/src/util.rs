@@ -1,5 +1,3 @@
-//! Small helpers: UCI/SAN conversion, replay and verification.
-
 use shakmaty::{
     fen::Fen, san::SanPlus, uci::UciMove, CastlingMode, CastlingSide, Chess, Color, EnPassantMode,
     Move, Position, Role,
@@ -16,7 +14,6 @@ pub fn fen(pos: &Chess) -> String {
     Fen::from_position(pos, EnPassantMode::Legal).to_string()
 }
 
-/// Replays UCI moves from `start`; errors on the first illegal move.
 pub fn replay(start: &Chess, ucis: &[String]) -> Result<Chess, String> {
     let mut pos = start.clone();
     for (i, u) in ucis.iter().enumerate() {
@@ -29,7 +26,6 @@ pub fn replay(start: &Chess, ucis: &[String]) -> Result<Chess, String> {
     Ok(pos)
 }
 
-/// SAN (with check/mate suffixes) for a move sequence.
 pub fn san_line(start: &Chess, moves: &[Move]) -> Vec<String> {
     let mut pos = start.clone();
     moves
@@ -38,7 +34,6 @@ pub fn san_line(start: &Chess, moves: &[Move]) -> Vec<String> {
         .collect()
 }
 
-/// Order-independent identity of a move inside a plan.
 #[inline]
 pub fn move_key(color: Color, m: Move) -> u64 {
     let (role, from, to) = match m {
@@ -58,7 +53,6 @@ pub fn move_key(color: Color, m: Move) -> u64 {
     )
 }
 
-/// Plan identity of a whole game: commutative sum of move keys.
 pub fn plan_key(start: &Chess, moves: &[Move]) -> u64 {
     let mut turn = start.turn();
     let mut k = 0u64;
@@ -69,7 +63,6 @@ pub fn plan_key(start: &Chess, moves: &[Move]) -> u64 {
     k
 }
 
-/// Replays `moves` (round-tripping through UCI text) and checks the target is matched.
 pub fn verify(start: &Chess, moves: &[Move], tgt: &Target) -> Option<Chess> {
     let ucis: Vec<String> = moves.iter().map(|&m| uci(m)).collect();
     let end = replay(start, &ucis).ok()?;
@@ -80,7 +73,6 @@ pub fn verify(start: &Chess, moves: &[Move], tgt: &Target) -> Option<Chess> {
     }
 }
 
-/// Ply number of a position in its game (from the FEN move counters).
 pub fn game_ply(pos: &Chess) -> u32 {
     (pos.fullmoves().get() - 1) * 2 + if pos.turn() == Color::Black { 1 } else { 0 }
 }

@@ -1,10 +1,25 @@
-// Retrograde — main page script. Chess rules, the solver and the image reader are Rust (WebAssembly).
 import init, * as W from '../pkg/web.js';
 import { Board, placementToMap, mapToPlacement, miniBoard, sqFR } from './board.js';
 import { PIECES } from './pieces.js';
-import { Engine, LEVELS, formatEval, winPct } from './engine.js';
+import { Engine, LEVELS, THINK_TIMES, levelLimits, formatEval, winPct, BUILDS, engineAvailability, onEngineDownload } from './engine.js';
+import { engineSettings, updateEngineSettings, onEngineSettings, GRADES, gradeNodes } from './settings.js';
+import { cloudEval, tablebase, tablebaseEval, tablebaseText, pieceCount } from './cloud.js';
+import { importGames, looksLikeGameLink, parseImport } from './imports.js';
 import { Grader } from './grader.js';
+import { EvalCache } from './evals.js';
 import { GuidedSearch } from './guide.js';
+import { masterGames, masterPgn } from './explorer.js';
+import { loadBook } from './book.js';
+import { createReview } from './review.js';
+import { createTrainer } from './trainer.js';
+import { createLessons } from './lessons.js';
+import { createProgress } from './progress.js';
+import { addMistakeCards, lessonProgress } from './puzzles.js';
+import { threatOf } from './threats.js';
+import { lineOf, compareMove } from './judge.js';
+import { explainSlip } from './motifs.js';
+import { maiaMove, MAIA_LEVELS } from './maia.js';
+import { lichessSession, onLichessSession, signInWithLichess, signOutOfLichess, finishLichessSignIn, lichessExplorer, lichessGamePgn } from './lichess.js';
 
 const $ = (id) => document.getElementById(id);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -14,39 +29,39 @@ const fenKey = (f) => (f || '').split(' ').slice(0, 4).join(' ');
 const fmt = (n) => Number(n).toLocaleString('en-US');
 const store = {
   get(k, d) { try { const v = localStorage.getItem('retrograde.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('retrograde.' + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
+  set(k, v) { try { localStorage.setItem('retrograde.' + k, JSON.stringify(v)); } catch {} },
 };
 
 let FEAT = { retro: false, vision: false };
 let board;
-const bot = new Engine('bot');
-const analyst = new Engine('analyst');
-const grader = new Grader();
+const playProfile = () => { const s = engineSettings(); return { net: s.net, threads: s.threads, hash: s.hash }; };
+const searchProfile = () => ({ net: engineSettings().searchNet, threads: 1, hash: 16 });
+const bot = new Engine('bot', playProfile);
+const analyst = new Engine('analyst', playProfile);
+const evalCache = new EvalCache(gradeNodes());
+const grader = new Grader(evalCache, searchProfile);
 
-// ---------------------------------------------------------------------------
-// State
-// ---------------------------------------------------------------------------
 const S = {
   tab: 'setup', setupSub: 'shot', src: 'screenshot',
   setupFen: START,
   edit: { stm: 'w', castle: { K: true, Q: true, k: true, q: true }, ep: '-' },
-  loaded: null, // {start_fen, moves, pick}
-  game: null, // {start, moves:[{u,s,fen}], ply}
-  opp: 'engine', userColor: 'w', level: 3, evalOn: true, arrowOn: false, linesOn: false,
+  loaded: null,
+  game: null,
+  opp: 'engine', userColor: 'w', level: 3, think: 0, evalOn: true, arrowOn: false, linesOn: false,
+  cloud: null, download: null, importPending: null, importList: null,
   thinking: false, playGen: 0, hint: null,
+  threatOn: false, coachOn: false, coach: null, coachSaid: null, threat: null, maiaElo: 1500,
   A: null, B: null, pathShow: 'B', side: 'w', match: 'exact', ignoreStm: false,
   traceMode: 'both', pathMode: 'both',
   orientation: 'white',
-  replay: null, // {owner, gid, ply}
+  orient: {},
+  replay: null,
   results: { trace: null, path: null },
   workers: { trace: [], path: [] },
   guides: { trace: null, path: null },
   shot: null, reading: null,
 };
 
-// ---------------------------------------------------------------------------
-// Chess helpers (Rust)
-// ---------------------------------------------------------------------------
 const infoCache = new Map();
 function info(fen) {
   if (infoCache.has(fen)) return infoCache.get(fen);
@@ -109,7 +124,7 @@ function toast(msg) {
 }
 
 async function copyText(text, what) {
-  try { await navigator.clipboard.writeText(text); toast(`${what} copied`); return; } catch { /* fall back */ }
+  try { await navigator.clipboard.writeText(text); toast(`${what} copied`); return; } catch {}
   const ta = document.createElement('textarea');
   ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
   document.body.appendChild(ta); ta.select();
@@ -123,18 +138,27 @@ function setSeg(segId, attr, value) {
   for (const b of $$(`#${segId} button`)) b.setAttribute('aria-selected', String(b.dataset[attr] === value));
 }
 
-// ---------------------------------------------------------------------------
-// Tabs and rendering
-// ---------------------------------------------------------------------------
+const TABS = ['setup', 'play', 'review', 'puzzles', 'lessons', 'progress', 'trace', 'path'];
+const OWN_ORIENT = new Set(['review', 'puzzles', 'lessons']);
+const orientationFor = (t) => (OWN_ORIENT.has(t) ? S.orient[t] || S.orientation : S.orientation);
+let review = null, trainer = null, lessons = null, progress = null;
+
 function setTab(t, { push = true } = {}) {
-  if (!['setup', 'play', 'trace', 'path'].includes(t)) t = 'setup';
+  if (!TABS.includes(t)) t = 'setup';
+  if (S.tab === 'puzzles' && t !== 'puzzles') trainer?.onHide();
   S.tab = t;
   for (const b of $$('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === t));
   for (const p of $$('[data-pane]')) p.hidden = p.dataset.pane !== t;
   if (push && location.hash !== '#' + t) history.replaceState(null, '', '#' + t);
   if (t === 'play' && !S.game) newGame();
+  if (t === 'trace' || t === 'path') loadBook();
   if (t === 'trace') renderTraceTarget();
   if (t === 'path') renderSlots();
+  if (t === 'play') { renderCoach(); updateThreat(); }
+  if (t === 'review') review?.onShow();
+  if (t === 'puzzles') trainer?.onShow();
+  if (t === 'lessons') lessons?.onShow();
+  if (t === 'progress') progress?.onShow();
   render();
   analyze();
 }
@@ -142,17 +166,22 @@ function setTab(t, { push = true } = {}) {
 function render() {
   if (!board) return;
   board.setArrows([]);
+  board.setBadges([]);
   $('navs').hidden = true;
   const rep = S.replay && S.replay.owner === S.tab ? S.replay : null;
   if (rep) renderReplay(rep);
   else if (S.tab === 'setup') renderSetupBoard();
   else if (S.tab === 'play') renderPlay();
+  else if (S.tab === 'review') review.renderBoard();
+  else if (S.tab === 'puzzles') trainer.renderBoard();
+  else if (S.tab === 'lessons') lessons.renderBoard();
+  else if (S.tab === 'progress') renderStatic(S.setupFen, 'Set-up position');
   else if (S.tab === 'trace') renderStatic(S.setupFen, 'Target position');
   else if (S.tab === 'path') {
     const fen = S.pathShow === 'A' ? S.A : S.B;
     renderStatic(fen || S.setupFen, fen ? (S.pathShow === 'A' ? 'Position A' : 'Position B') : 'Set-up position');
   }
-  board.setOrientation(S.orientation);
+  board.setOrientation(orientationFor(S.tab));
   updateEvalBar();
   snapshot();
 }
@@ -166,9 +195,6 @@ function renderStatic(fen, label) {
   $('status').textContent = inf.ok ? `${label} · ${turnName(inf.turn)} to move` : label;
 }
 
-// ---------------------------------------------------------------------------
-// Set up
-// ---------------------------------------------------------------------------
 function setSetupSub(sub) {
   S.setupSub = sub;
   setSeg('setupSeg', 'sub', sub);
@@ -192,7 +218,6 @@ function composeFen(map) {
   return `${mapToPlacement(map)} ${S.edit.stm} ${c || '-'} ${S.edit.ep} 0 1`;
 }
 
-/** Sets the set-up position from outside (moves, screenshot, FEN box) and syncs the editor controls. */
 function setSetupFen(fen, { keepReading = false } = {}) {
   const parts = fen.trim().split(/\s+/);
   const map = placementToMap(parts[0]);
@@ -215,7 +240,6 @@ function syncEditControls() {
     el.checked = av[k] && S.edit.castle[k];
   }
   setSeg('stmSeg', 'stm', S.edit.stm);
-  // En passant: a pawn of the side that just moved stands on its 4th rank with two empty squares behind it.
   const sel = $('epSel');
   const opts = ['-'];
   for (let f = 0; f < 8; f++) {
@@ -290,7 +314,6 @@ function buildPalette() {
     if (!b) return;
     const t = b.dataset.tool || null;
     if (t && t !== 'x') {
-      // Dragging a palette piece onto the board places it; a tap selects it as the tool.
       const sx = e.clientX, sy = e.clientY;
       const mv = (ev) => {
         if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
@@ -315,15 +338,111 @@ function loadMoves() {
   const text = $('movesText').value;
   const msg = $('movesMsg');
   if (!text.trim()) { msg.className = 'msg warn'; msg.textContent = 'Paste some moves, a PGN or a FEN first.'; return; }
+  if (looksLikeGameLink(text)) { $('movesText').value = ''; $('importBox').value = text.trim(); runImport(text.trim()); return; }
   const r = JSON.parse(W.parse_game(text));
   if (!r.ok) { msg.className = 'msg bad'; msg.textContent = r.error; return; }
-  S.loaded = { start_fen: r.start_fen, moves: r.moves, pick: r.moves.length };
+  S.loaded = { start_fen: r.start_fen, moves: r.moves, pick: r.moves.length, meta: null, pgn: text, headers: r.headers || {} };
   const n = r.moves.length;
   msg.className = 'msg ' + (r.error ? 'warn' : 'good');
   msg.textContent = (n ? `Loaded ${n} move${n === 1 ? '' : 's'}.` : 'Loaded the position.') + (r.error ? ' ' + r.error : '') + (r.warnings?.length ? ' ' + r.warnings.join(' ') : '');
   $('movesPick').hidden = n === 0;
   $('movesSlider').max = n;
+  $('gotoReview').hidden = n === 0;
   pickLoaded(n);
+}
+
+let importCtl = null;
+async function runImport(text, username = null) {
+  text = String(text || '').trim();
+  const note = $('importNote');
+  if (!text) { note.className = 'field-note bad'; note.textContent = 'Paste a game link or type a chess.com username first.'; return; }
+  importCtl?.abort();
+  const ctl = new AbortController();
+  importCtl = ctl;
+  $('importGo').disabled = true;
+  $('importUserGo').disabled = true;
+  $('importList').hidden = true;
+  note.className = 'field-note';
+  note.textContent = 'Importing…';
+  try {
+    const r = await importGames(text, { username, signal: ctl.signal, onStatus: (m) => { if (importCtl === ctl) note.textContent = m; } });
+    if (importCtl !== ctl) return;
+    if (r.needUsername) {
+      S.importPending = text;
+      $('importUserRow').hidden = false;
+      $('importUser').focus({ preventScroll: true });
+      note.className = 'field-note warn';
+      note.textContent = 'This chess.com link doesn\'t say whose game it is. Type the chess.com username of either player.';
+      return;
+    }
+    S.importPending = null;
+    $('importUserRow').hidden = true;
+    const who = username || parseImport(text)?.username;
+    if (who) rememberName(who);
+    if (r.games.length === 1) loadImported(r.games[0]);
+    else showImportList(r.games, r.note);
+  } catch (err) {
+    if (err?.name === 'AbortError' || importCtl !== ctl) return;
+    note.className = 'field-note bad';
+    note.textContent = err.message;
+  } finally {
+    if (importCtl === ctl) {
+      importCtl = null;
+      $('importGo').disabled = false;
+      $('importUserGo').disabled = false;
+    }
+  }
+}
+
+const dateText = (d) => (d ? d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+const playersText = (g) => `${g.white}${g.whiteElo ? ` (${g.whiteElo})` : ''} – ${g.black}${g.blackElo ? ` (${g.blackElo})` : ''}`;
+
+function showImportList(games, title) {
+  S.importList = games;
+  const box = $('importList');
+  box.innerHTML = (title ? `<h4>${esc(title)}</h4>` : '') + games.map((g, i) => {
+    const bits = [g.result !== '*' ? g.result : null, g.title && g.white === '?' ? null : g.title ? playersText(g) : null, g.speed, dateText(g.date)].filter(Boolean);
+    const acc = g.accuracy && g.accuracy.white != null ? ` · accuracy ${g.accuracy.white.toFixed(1)} / ${g.accuracy.black.toFixed(1)}` : '';
+    const name = g.title ? `${esc(g.title)}` : esc(playersText(g));
+    return `<button data-game="${i}"><span class="who">${name}</span><span class="sub">${esc(bits.join(' · ') + acc)}</span></button>`;
+  }).join('');
+  box.hidden = false;
+  $('importNote').className = 'field-note';
+  $('importNote').textContent = `${games.length} game${games.length === 1 ? '' : 's'}: pick one to load it.`;
+}
+
+function loadImported(g) {
+  const note = $('importNote');
+  if (g.rules && g.rules !== 'chess') {
+    note.className = 'field-note bad';
+    note.textContent = `That's a ${g.rules} game; only standard chess can be loaded.`;
+    return;
+  }
+  $('movesText').value = g.pgn;
+  loadMoves();
+  if (!S.loaded) return;
+  S.loaded.meta = {
+    site: g.site, url: g.url, white: g.white, black: g.black, whiteElo: g.whiteElo, blackElo: g.blackElo,
+    year: g.date ? g.date.getFullYear() : null, accuracy: g.accuracy,
+  };
+  if (g.ply != null && g.ply >= 0 && g.ply <= S.loaded.moves.length) pickLoaded(g.ply);
+  const acc = g.accuracy && g.accuracy.white != null ? ` ${g.site}'s accuracy: White ${g.accuracy.white.toFixed(1)}, Black ${g.accuracy.black.toFixed(1)}.` : '';
+  note.className = 'field-note';
+  note.textContent = `${playersText(g)}, ${[g.result, g.speed, dateText(g.date)].filter(Boolean).join(', ')}.${acc} Pick a position below, then search from it.`;
+  $('importList').hidden = true;
+  snapshot();
+}
+
+function restoreLoaded(text, meta) {
+  const r = JSON.parse(W.parse_game(text));
+  if (!r.ok || !r.moves.length) return;
+  const at = r.moves.findIndex((m) => fenKey(m.fen) === fenKey(S.setupFen));
+  S.loaded = { start_fen: r.start_fen, moves: r.moves, pick: at >= 0 ? at + 1 : r.moves.length, meta: meta || null, pgn: text, headers: r.headers || {} };
+  $('movesPick').hidden = false;
+  $('movesSlider').max = r.moves.length;
+  $('movesSlider').value = S.loaded.pick;
+  $('movesList').innerHTML = moveListHtml(r.start_fen, r.moves, S.loaded.pick);
+  $('gotoReview').hidden = false;
 }
 
 function pickLoaded(pick) {
@@ -346,7 +465,6 @@ function pickLoaded(pick) {
   render();
 }
 
-// ----- screenshots -----------------------------------------------------------
 let visionWorker = null;
 let visionSeq = 0;
 const visionWait = new Map();
@@ -528,9 +646,6 @@ async function learnReading() {
   toast('Learned from your fixes. The next read of this style should be better.');
 }
 
-// ---------------------------------------------------------------------------
-// Play
-// ---------------------------------------------------------------------------
 function newGame(start = S.setupFen, moves = []) {
   const inf = info(start);
   if (!inf.ok) { toast(inf.error); return; }
@@ -539,12 +654,16 @@ function newGame(start = S.setupFen, moves = []) {
   S.thinking = false;
   S.hint = null;
   S.game = { start: inf.fen, moves: moves.slice(), ply: moves.length };
-  if (S.opp === 'engine') S.orientation = S.userColor === 'w' ? 'white' : 'black';
+  S.coach = null;
+  S.coachSaid = null;
+  S.threat = null;
+  if (vsBot()) S.orientation = S.userColor === 'w' ? 'white' : 'black';
   $('playMsg').textContent = '';
   if (S.tab === 'play') { render(); afterMove(); }
 }
 
 const gameFen = () => (S.game.ply === 0 ? S.game.start : S.game.moves[S.game.ply - 1].fen);
+const vsBot = () => S.opp === 'engine' || S.opp === 'maia';
 
 function gameOver(fen) {
   const inf = info(fen);
@@ -565,23 +684,33 @@ function renderPlay() {
   const over = gameOver(fen);
   board.mode = 'play';
   board.setMarks({});
+  if (S.coach && S.coach.fen === fen) {
+    const c = S.coach;
+    board.setFen(c.after, { lastMove: [c.u.slice(0, 2), c.u.slice(2, 4)], check: info(c.after).check });
+    board.setLegal(null);
+    board.setArrows(c.state === 'warn' && c.reply?.[0] ? [{ from: c.reply[0].slice(0, 2), to: c.reply[0].slice(2, 4), cls: 'a-threat' }] : []);
+    $('navs').hidden = false;
+    $('status').textContent = c.state === 'warn' ? 'Coach: are you sure?' : 'Coach is looking…';
+    return;
+  }
   board.setFen(fen, { lastMove: last ? [last.slice(0, 2), last.slice(2, 4)] : null, check: inf.check });
   const userTurn = S.opp === 'none' || inf.turn === S.userColor;
   board.setLegal(!over && !S.thinking && userTurn ? { color: S.opp === 'none' ? 'both' : S.userColor, dests: destsOf(inf), onMove: userMove } : null);
   const arrows = [];
   if (S.hint && S.hint.fen === fen) arrows.push({ from: S.hint.u.slice(0, 2), to: S.hint.u.slice(2, 4), cls: 'a-hint' });
-  if (S.arrowOn && S.analysis?.fen === fen && S.analysis.best) arrows.push({ from: S.analysis.best.slice(0, 2), to: S.analysis.best.slice(2, 4), cls: 'a-main', opacity: 0.8 });
+  const bestMove = S.arrowOn && S.analysis?.fen === fen ? bestPlayEval().best : null;
+  if (bestMove) arrows.push({ from: bestMove.slice(0, 2), to: bestMove.slice(2, 4), cls: 'a-main', opacity: 0.8 });
+  const th = S.threatOn && S.threat?.fen === fen ? S.threat.t : null;
+  if (th?.significant) arrows.push({ from: th.u.slice(0, 2), to: th.u.slice(2, 4), cls: 'a-threat' });
   board.setArrows(arrows);
   $('navs').hidden = false;
   let status;
   if (over) status = over;
-  else if (S.thinking) status = 'Stockfish is thinking…';
-  else if (S.opp === 'engine') status = inf.turn === S.userColor ? 'Your move' : `${turnName(inf.turn)} to move`;
+  else if (S.thinking) status = S.opp === 'maia' ? `Maia ${S.maiaElo} is thinking…` : 'Stockfish is thinking…';
+  else if (vsBot()) status = inf.turn === S.userColor ? 'Your move' : `${turnName(inf.turn)} to move`;
   else status = `${turnName(inf.turn)} to move`;
   $('status').textContent = status;
   $('playMoves').innerHTML = moveListHtml(S.game.start, S.game.moves, S.game.ply);
-  // Scroll only the move list itself. scrollIntoView() would also scroll the page,
-  // which jumps the screen down whenever the list sits below the fold.
   const box = $('playMoves');
   const cur = box.querySelector('.cur');
   if (cur) {
@@ -592,6 +721,11 @@ function renderPlay() {
 }
 
 function userMove(u) {
+  if (S.coachOn && vsBot()) { coachMove(u); return; }
+  commitUserMove(u);
+}
+
+function commitUserMove(u) {
   const r = JSON.parse(W.apply_uci(gameFen(), u));
   if (!r.ok) return;
   S.game.moves.length = S.game.ply;
@@ -602,21 +736,102 @@ function userMove(u) {
   afterMove();
 }
 
+const toMover = (ev, fen) => (info(fen).turn === 'b' ? (ev.mate != null ? { mate: -ev.mate } : { cp: -(ev.cp ?? 0) }) : { ...ev });
+
+async function coachMove(u) {
+  const fen = gameFen();
+  const r = JSON.parse(W.apply_uci(fen, u));
+  if (!r.ok) return;
+  const check = { fen, u, san: r.san, after: r.fen, state: 'checking' };
+  S.coach = check;
+  S.coachSaid = null;
+  renderCoach();
+  render();
+  try {
+    let best = null, bestPv = [];
+    const a = S.analysis;
+    if (a?.fen === fen && (a.info?.depth || 0) >= 14 && a.ev && (a.ev.cp != null || a.ev.mate != null)) { best = toMover(a.ev, fen); bestPv = a.lines?.[0]?.pv || []; }
+    if (!best) { const l = await lineOf(fen, { nodes: 200000 }); best = l.score; bestPv = l.pv; }
+    const c = await compareMove({ after: r.fen, overAfter: info(r.fen).outcome, best, nodes: 200000 });
+    if (S.coach !== check) return;
+    const bestSan = bestPv[0] && bestPv[0] !== u ? replay(fen, [bestPv[0]])[0]?.s : null;
+    if (c.drop >= 0.12) {
+      Object.assign(check, {
+        state: 'warn', drop: c.drop, reply: c.reply, bestSan,
+        why: explainSlip({ fen, move: u, san: r.san, before: best, after: c.score, best: bestPv, reply: c.reply, replay }),
+      });
+      renderCoach();
+      render();
+      return;
+    }
+    S.coach = null;
+    S.coachSaid = { text: c.drop < 0.03 ? `${r.san}: good move.` : `${r.san} is fine${bestSan ? `; ${bestSan} was a little better` : ''}.` };
+    commitUserMove(u);
+    renderCoach();
+  } catch {
+    if (S.coach !== check) return;
+    S.coach = null;
+    commitUserMove(u);
+    renderCoach();
+  }
+}
+
+function renderCoach() {
+  const box = $('coachBox');
+  const c = S.coach;
+  if (S.tab !== 'play' || (!c && !S.coachSaid) || !S.coachOn) { box.hidden = true; return; }
+  box.hidden = false;
+  box.className = 'coach' + (c?.state === 'warn' ? ' warn' : '');
+  if (c?.state === 'checking') box.innerHTML = `<p class="muted">Coach: looking at ${esc(c.san)}…</p>`;
+  else if (c?.state === 'warn') {
+    box.innerHTML = `<p><b>Are you sure about ${esc(c.san)}?</b> ${esc(c.why?.text || '')}</p>
+      <p class="muted small">Your winning chances would drop by about ${Math.round(c.drop * 50)} points${c.bestSan ? `; ${esc(c.bestSan)} is better` : ''}.</p>
+      <div class="row"><button data-coach="back" class="primary">Take it back</button><button data-coach="play">Play it anyway</button></div>`;
+  } else box.innerHTML = `<p class="muted">Coach: ${esc(S.coachSaid.text)}</p>`;
+}
+
+async function updateThreat() {
+  const note = $('threatNote');
+  const on = S.threatOn && S.tab === 'play' && S.game && !(S.replay && S.replay.owner === 'play');
+  if (!on) { note.hidden = true; S.threat = null; return; }
+  const fen = gameFen();
+  const inf = info(fen);
+  const mine = S.opp === 'none' || inf.turn === S.userColor;
+  if (!mine || gameOver(fen)) { note.hidden = true; return; }
+  if (S.threat?.fen === fen) return;
+  S.threat = { fen, t: null, loading: true };
+  note.hidden = false;
+  note.className = 'field-note';
+  note.textContent = 'Looking for threats…';
+  try {
+    const t = await threatOf(fen, { info, replay });
+    if (S.threat?.fen !== fen) return;
+    S.threat = { fen, t, loading: false };
+    note.className = 'field-note' + (t?.significant ? ' on' : '');
+    note.textContent = t?.significant ? t.text : 'No real threat right now.';
+    if (S.tab === 'play') renderPlay();
+  } catch {
+    if (S.threat?.fen === fen) { S.threat = null; note.textContent = ''; note.hidden = true; }
+  }
+}
+
 function afterMove() {
   if (!S.game || S.tab !== 'play') return;
   const fen = gameFen();
   const inf = info(fen);
-  if (S.opp === 'engine' && !gameOver(fen) && inf.turn !== S.userColor && S.game.ply === S.game.moves.length) engineMove();
+  if (vsBot() && !gameOver(fen) && inf.turn !== S.userColor && S.game.ply === S.game.moves.length) engineMove();
   analyze();
+  updateThreat();
 }
 
 function engineMove() {
+  if (S.opp === 'maia') { maiaPlay(); return; }
   const gen = ++S.playGen;
   const fen = gameFen();
   const lv = LEVELS[S.level];
   S.thinking = true;
   render();
-  bot.go(fen, { ...lv.limits, options: lv.opts }).then((r) => {
+  bot.go(fen, { ...levelLimits(S.level, S.think), options: lv.opts }).then((r) => {
     if (gen !== S.playGen) return;
     S.thinking = false;
     if (!r.best) { render(); return; }
@@ -627,6 +842,7 @@ function engineMove() {
     S.game.ply++;
     render();
     analyze();
+    updateThreat();
   }).catch((err) => {
     S.thinking = false;
     $('playMsg').className = 'msg bad';
@@ -635,13 +851,41 @@ function engineMove() {
   });
 }
 
+async function maiaPlay() {
+  const gen = ++S.playGen;
+  const fen = gameFen();
+  const history = [S.game.start, ...S.game.moves.slice(0, S.game.ply).map((m) => m.fen)];
+  S.thinking = true;
+  render();
+  try {
+    const r = await maiaMove(S.maiaElo, { history, legal: info(fen).legal.map((m) => m.u) });
+    if (gen !== S.playGen) return;
+    S.thinking = false;
+    const res = r.move && JSON.parse(W.apply_uci(fen, r.move));
+    if (!res?.ok) { render(); return; }
+    S.game.moves.length = S.game.ply;
+    S.game.moves.push({ u: r.move, s: res.san, fen: res.fen });
+    S.game.ply++;
+    render();
+    analyze();
+    updateThreat();
+  } catch (err) {
+    if (gen !== S.playGen) return;
+    S.thinking = false;
+    $('playMsg').className = 'msg bad';
+    $('playMsg').textContent = err.message;
+    render();
+  }
+}
+
 function takeback() {
+  if (S.coach) { S.coach = null; S.coachSaid = null; renderCoach(); render(); return; }
   if (!S.game || !S.game.moves.length) return;
   S.playGen++;
   bot.stop();
   S.thinking = false;
   let n = 1;
-  if (S.opp === 'engine') {
+  if (vsBot()) {
     const turnAtEnd = info(gameFen()).turn;
     n = turnAtEnd === S.userColor ? 2 : 1;
   }
@@ -654,39 +898,55 @@ function takeback() {
 async function hint() {
   if (!S.game) return;
   const fen = gameFen();
+  const show = (u) => {
+    const mv = info(fen).legal.find((m) => m.u === u);
+    S.hint = { fen, u };
+    $('playMsg').className = 'msg muted';
+    $('playMsg').textContent = `Hint: ${mv ? mv.s : u}`;
+    render();
+  };
+  const known = S.analysis?.fen === fen ? bestPlayEval() : null;
+  if (known?.best && (known.source !== 'engine' || (S.analysis.info?.depth || 0) >= 16)) { show(known.best); return; }
   $('playMsg').className = 'msg muted';
   $('playMsg').textContent = 'Thinking about a hint…';
   try {
     const r = await analyst.go(fen, { movetime: 1200 });
     if (!r.best || gameFen() !== fen) { $('playMsg').textContent = ''; return; }
-    const mv = info(fen).legal.find((m) => m.u === r.best);
-    S.hint = { fen, u: r.best };
-    $('playMsg').textContent = `Hint: ${mv ? mv.s : r.best}`;
-    render();
+    show(r.best);
   } catch (err) { $('playMsg').textContent = 'Stockfish couldn\'t start: ' + err.message; }
+  if (S.analysis) S.analysis.running = false;
   analyze();
 }
 
-// ----- live analysis (eval bar, arrow, lines) ---------------------------------
 function analyze() {
   const want = S.tab === 'play' && S.game && (S.evalOn || S.arrowOn || S.linesOn) && !(S.replay && S.replay.owner === 'play');
   $('engineLines').hidden = !(S.tab === 'play' && S.linesOn);
-  if (!want) { analyst.stop(); updateEvalBar(); return; }
+  if (!want) { analyst.stop(); updateEvalBar(); renderEngineInfo(); renderCloud(); return; }
   const fen = gameFen();
-  if (gameOver(fen)) { analyst.stop(); S.analysis = { fen, ev: terminalEval(fen), best: null, lines: [] }; updateEvalBar(); return; }
+  if (gameOver(fen)) { analyst.stop(); S.analysis = { fen, ev: terminalEval(fen), best: null, lines: [] }; S.cloud = null; renderCloud(); updateEvalBar(); renderEngineInfo(); return; }
   if (S.analysis?.fen === fen && S.analysis.running) return;
-  S.analysis = { fen, ev: null, best: null, lines: [], running: true };
+  const es = engineSettings();
+  const a = { fen, ev: null, best: null, lines: [], running: true, info: null };
+  S.analysis = a;
+  lookupCloud(fen);
   const legal = info(fen).legal;
   let lastDraw = 0;
-  analyst.go(fen, { depth: 22, multipv: S.linesOn ? 3 : 1 }, (inf, lines) => {
-    if (S.analysis?.fen !== fen) return;
-    S.analysis.ev = { cp: lines[0]?.cp, mate: lines[0]?.mate };
-    S.analysis.best = lines[0]?.pv?.[0] || null;
-    S.analysis.lines = lines;
+  const limits = es.depth ? { depth: es.depth } : { infinite: true };
+  analyst.go(fen, { ...limits, multipv: S.linesOn ? es.lines : 1 }, (inf, lines) => {
+    if (S.analysis !== a) return;
+    a.ev = { cp: lines[0]?.cp, mate: lines[0]?.mate };
+    a.best = lines[0]?.pv?.[0] || null;
+    a.lines = lines;
+    if ((inf.multipv || 1) === 1) a.info = inf;
     const now = performance.now();
     if (now - lastDraw > 150) { lastDraw = now; drawAnalysis(legal); }
-  }).then(() => { if (S.analysis?.fen === fen) { S.analysis.running = false; drawAnalysis(legal); } }).catch((err) => {
-    if (S.analysis?.fen === fen) S.analysis.running = false;
+  }).then(() => {
+    if (S.analysis !== a) return;
+    a.running = false;
+    drawAnalysis(legal);
+  }).catch((err) => {
+    if (S.analysis !== a) return;
+    a.running = false;
     $('playMsg').className = 'msg bad';
     $('playMsg').textContent = 'Stockfish couldn\'t start: ' + (err?.message || err);
   });
@@ -700,6 +960,7 @@ function terminalEval(fen) {
 
 function drawAnalysis(legal) {
   updateEvalBar();
+  renderEngineInfo();
   if (S.tab !== 'play') return;
   if (S.arrowOn) renderPlay();
   if (S.linesOn) {
@@ -718,26 +979,245 @@ function updateEvalBar() {
   if (S.replay && S.replay.owner === S.tab) {
     const g = findGame(S.replay);
     ev = g?.grade?.evals?.[S.replay.ply] || null;
-  } else if (S.tab === 'play' && S.evalOn && S.analysis?.fen === gameFen()) ev = S.analysis.ev;
+  } else if (S.tab === 'play' && S.evalOn && S.analysis?.fen === gameFen()) ev = bestPlayEval().ev;
+  else if (S.tab === 'review') ev = review?.currentEval() || null;
   bar.classList.toggle('off', !ev);
-  bar.classList.toggle('flip', S.orientation === 'black');
+  const orientation = orientationFor(S.tab);
+  bar.classList.toggle('flip', orientation === 'black');
   const w = ev ? winPct(ev) : 50;
   bar.querySelector('.fill').style.height = `${w}%`;
   const label = ev ? formatEval(ev) : '';
   const whiteAhead = w >= 50;
   const lo = bar.querySelector('.lo'), hi = bar.querySelector('.hi');
-  // The label sits at the end of the bar belonging to the side that's ahead.
-  const whiteEnd = S.orientation === 'black' ? hi : lo;
-  const blackEnd = S.orientation === 'black' ? lo : hi;
+  const whiteEnd = orientation === 'black' ? hi : lo;
+  const blackEnd = orientation === 'black' ? lo : hi;
   whiteEnd.textContent = whiteAhead ? label : '';
   blackEnd.textContent = whiteAhead ? '' : label;
   whiteEnd.style.color = '#2b2e33';
   blackEnd.style.color = '#f1f1ef';
 }
 
-// ---------------------------------------------------------------------------
-// Solver runs (How did we get here? / A → B)
-// ---------------------------------------------------------------------------
+function bestPlayEval() {
+  const a = S.analysis;
+  const c = S.cloud && S.cloud.fen === a?.fen ? S.cloud : null;
+  if (c?.tb) return { ev: tablebaseEval(c.tb, c.fen), best: c.tb.moves[0]?.uci || null, source: 'tablebase' };
+  if (c?.ce?.lines?.length && (c.ce.depth || 0) > (a?.info?.depth || 0)) {
+    const l = c.ce.lines[0];
+    return { ev: { cp: l.cp, mate: l.mate }, best: l.pv[0] || null, source: 'cloud' };
+  }
+  return { ev: a?.ev || null, best: a?.best || null, source: 'engine' };
+}
+
+const short = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + 'G' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n));
+
+function renderEngineInfo() {
+  const el = $('engineInfo');
+  const on = S.tab === 'play' && S.game && (S.evalOn || S.arrowOn || S.linesOn) && S.analysis;
+  if (!on) { el.textContent = ''; return; }
+  const b = analyst.build;
+  const inf = S.analysis.info;
+  const parts = [`Stockfish 19 ${b ? BUILDS[b.net].label : ''}`.trim()];
+  if (b?.threads > 1) parts.push(`${b.threads} threads`);
+  if (inf?.depth != null) parts.push(`depth ${inf.depth}${inf.seldepth > inf.depth ? '/' + inf.seldepth : ''}${engineSettings().depth ? '' : ' (no limit)'}`);
+  if (inf?.nodes) parts.push(`${short(inf.nodes)} nodes`);
+  if (inf?.nps) parts.push(`${short(inf.nps)} nodes/s`);
+  if (!S.analysis.running && inf?.depth != null) parts.push('done');
+  el.textContent = parts.join(' · ');
+}
+
+let cloudCtl = null;
+async function lookupCloud(fen) {
+  cloudCtl?.abort();
+  cloudCtl = null;
+  const es = engineSettings();
+  if (S.cloud?.fen !== fen) S.cloud = null;
+  renderCloud();
+  if (!es.cloud) return;
+  const ctl = new AbortController();
+  cloudCtl = ctl;
+  await new Promise((r) => setTimeout(r, 300));
+  if (ctl.signal.aborted || !S.game || gameFen() !== fen) return;
+  const lines = Math.max(1, S.linesOn ? es.lines : 1);
+  const tb = pieceCount(fen) <= 7 ? await tablebase(fen, ctl.signal) : null;
+  const ce = tb ? null : await cloudEval(fen, lines, ctl.signal);
+  if (ctl.signal.aborted || !S.game || gameFen() !== fen) return;
+  S.cloud = tb || ce ? { fen, tb, ce } : null;
+  renderCloud();
+  updateEvalBar();
+  if (S.arrowOn && S.tab === 'play') renderPlay();
+}
+
+function renderCloud() {
+  const box = $('cloudBox');
+  const c = S.cloud;
+  const show = S.tab === 'play' && S.game && c && c.fen === gameFen() && (S.evalOn || S.arrowOn || S.linesOn);
+  box.hidden = !show;
+  if (!show) { box.innerHTML = ''; return; }
+  if (c.tb) {
+    const tb = c.tb;
+    const good = tb.moves.filter((m) => m.category === tb.moves[0].category).slice(0, 4);
+    const dtz = (m) => (m.dtm ? ` (mate in ${Math.ceil((Math.abs(m.dtm) + 1) / 2)})` : m.dtz ? ` (DTZ ${Math.abs(m.dtz) + 1})` : '');
+    box.innerHTML = `<h4>Endgame tablebase · perfect play</h4><div class="tb">${esc(tablebaseText(tb, c.fen))}</div>`
+      + (good.length ? `<div class="lines"><div><b>${{ loss: 'Wins', draw: 'Draws' }[good[0].category] || 'Best'}</b><span>${good.map((m) => esc(m.san) + dtz(m)).join(', ')}</span></div></div>` : '');
+    return;
+  }
+  const ce = c.ce;
+  const rows = ce.lines.slice(0, S.linesOn ? engineSettings().lines : 1).map((l) => {
+    const sans = replay(c.fen, l.pv.slice(0, 10)).map((m) => m.s);
+    return `<div><b>${esc(formatEval(l))}</b><span>${esc(sanHtml(c.fen, sans).replace(/<[^>]+>/g, ''))}</span></div>`;
+  }).join('');
+  box.innerHTML = `<h4>Lichess cloud analysis · depth ${esc(ce.depth)}${ce.knodes ? ' · ' + short(ce.knodes * 1000) + ' nodes' : ''}</h4><div class="lines">${rows}</div>`;
+}
+
+function syncOpponent() {
+  const maia = S.opp === 'maia';
+  $('sfOpts').hidden = maia;
+  $('maiaOpts').hidden = !maia;
+  $('maiaElo').value = String(S.maiaElo);
+}
+
+function syncLevel() {
+  const lv = LEVELS[S.level] || LEVELS[3];
+  $('levelOut').textContent = lv.label;
+  $('thinkTime').disabled = !!lv.fixed;
+  const t = S.think ? (S.think < 1000 ? `${S.think / 1000} s` : `${S.think / 1000} s`) : null;
+  let note;
+  if (lv.fixed) note = 'A beginner level: Stockfish looks only a few moves ahead and makes human-like mistakes.';
+  else if (lv.full) note = `Stockfish at full strength, thinking ${t || '1.5 s'} a move${engineSettings().net === 'full' ? ' with the full network' : ''}. For the strongest play, pick the full network and more threads in the engine settings.`;
+  else note = `Stockfish limits itself to about ${lv.elo} Elo, thinking ${t || '1 s'} a move.`;
+  $('levelNote').textContent = note;
+}
+
+function autoSearchEngines() {
+  return Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 3));
+}
+
+function applySearchSettings() {
+  const nodes = gradeNodes();
+  if (evalCache.nodes !== nodes) { evalCache.clear(); evalCache.nodes = nodes; }
+  const net = engineSettings().searchNet;
+  if (grader.engine.build && grader.engine.build.net !== net && !grader.engine.build.fellBack) grader.engine.terminate();
+}
+
+function renderEngineChip() {
+  const s = engineSettings();
+  const d = S.download;
+  const el = $('engineChip');
+  if (d && !d.done && d.total) {
+    el.innerHTML = `Loading Stockfish <span class="pct">${Math.floor((d.loaded / d.total) * 100)}%</span>`;
+    return;
+  }
+  const b = analyst.build;
+  const net = b?.net || s.net;
+  const threads = b ? b.threads : 1;
+  el.textContent = `Stockfish 19 ${BUILDS[net].label}${threads > 1 ? ` · ${threads} threads` : ''}`;
+}
+
+async function syncEngineDialog() {
+  const s = engineSettings();
+  const a = await engineAvailability();
+  setSeg('netSeg', 'net', s.net);
+  const fullBtn = $('netSeg').querySelector('[data-net="full"]');
+  fullBtn.disabled = !a.full;
+  const mb = (n) => Math.round(n / 1048576);
+  $('netNote').textContent = !a.full
+    ? (a.local ? 'The full network isn\'t on this server (fetch-stockfish.sh was run with --lite-only).'
+      : 'The full network needs the site\'s own copy of Stockfish (fetch-stockfish.sh, which the GitHub Pages workflow runs). This copy loads Stockfish from a CDN, which only offers the lite build.')
+    : s.net === 'full'
+      ? `The official network: the strongest Stockfish. It downloads once (${mb(BUILDS.full.bytes.single)} MB) and then loads from the browser's cache; each running engine uses about 200 MB of memory.`
+      : 'Lite loads at once and plays far above any human. Full NNUE is the official network, the strongest Stockfish.';
+  const net = s.net === 'full' && a.full ? 'full' : 'lite';
+  const multi = a.multi[net];
+  const threads = $('threads');
+  threads.max = String(Math.max(1, a.cores));
+  threads.value = String(Math.min(s.threads, a.cores));
+  threads.disabled = !multi;
+  $('threadsOut').textContent = multi ? String(Math.min(s.threads, a.cores)) : '1';
+  $('isolateRow').hidden = !a.local || a.isolated;
+  $('isolate').checked = s.isolate;
+  $('threadsNote').textContent = multi
+    ? `This device has ${a.cores} cores. More threads search deeper in the same time; leave one or two for the page.`
+    : a.isolated ? 'The multi-threaded build isn\'t on this server.'
+      : !a.local ? 'Several threads need the site\'s own copy of Stockfish and a cross-origin isolated page.'
+        : s.isolate ? 'This browser didn\'t make the page cross-origin isolated, so Stockfish runs on one thread here.'
+          : 'Several threads need the page to be cross-origin isolated. Tick the box below; the page reloads once.';
+  $('hash').value = String(s.hash);
+  $('anaDepth').value = String(s.depth);
+  $('anaLines').value = String(s.lines);
+  $('cloudOn').checked = s.cloud;
+  setSeg('gradeSeg', 'grade', s.grade);
+  const g = GRADES[s.grade];
+  $('gradeNote').textContent = `Each position is searched ${fmt(g.nodes)} nodes deep: ${g.note}.`;
+  $('searchNet').value = s.searchNet === 'full' && a.full ? 'full' : 'lite';
+  $('searchNet').querySelector('[value="full"]').disabled = !a.full;
+  const sel = $('searchEngines');
+  const opts = [`<option value="0">Automatic (${autoSearchEngines()})</option>`];
+  for (let n = 1; n <= Math.max(1, a.cores - 1); n++) opts.push(`<option value="${n}">${n}</option>`);
+  sel.innerHTML = opts.join('');
+  sel.value = String(Math.min(s.searchEngines, Math.max(1, a.cores - 1)) || 0);
+  renderEngineChip();
+}
+
+function bindEngineDialog() {
+  const dlg = $('engineDialog');
+  $('engineBtn').addEventListener('click', async () => { await syncEngineDialog(); dlg.showModal(); });
+  $('engineClose').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  const set = (patch) => { updateEngineSettings(patch); syncEngineDialog(); };
+  $('netSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-net]'); if (b && !b.disabled) set({ net: b.dataset.net }); });
+  $('threads').addEventListener('input', (e) => { $('threadsOut').textContent = e.target.value; });
+  $('threads').addEventListener('change', (e) => set({ threads: +e.target.value }));
+  $('isolate').addEventListener('change', (e) => {
+    updateEngineSettings({ isolate: e.target.checked });
+    $('engineStatus').className = 'msg muted';
+    $('engineStatus').textContent = 'Reloading the page…';
+    snapshot();
+    setTimeout(() => location.reload(), 450);
+  });
+  $('hash').addEventListener('change', (e) => set({ hash: +e.target.value }));
+  $('anaDepth').addEventListener('change', (e) => set({ depth: +e.target.value }));
+  $('anaLines').addEventListener('change', (e) => set({ lines: +e.target.value }));
+  $('cloudOn').addEventListener('change', (e) => set({ cloud: e.target.checked }));
+  $('gradeSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-grade]'); if (b) set({ grade: b.dataset.grade }); });
+  $('searchNet').addEventListener('change', (e) => set({ searchNet: e.target.value }));
+  $('searchEngines').addEventListener('change', (e) => set({ searchEngines: +e.target.value }));
+
+  onEngineSettings((s, ch) => {
+    if ('net' in ch || 'threads' in ch || 'hash' in ch) {
+      S.playGen++;
+      bot.terminate();
+      analyst.terminate();
+      S.thinking = false;
+      if (S.analysis) S.analysis.running = false;
+      if (S.tab === 'play' && S.game) { render(); afterMove(); }
+    } else if ('depth' in ch || 'lines' in ch || 'cloud' in ch) {
+      if (S.analysis) S.analysis.running = false;
+      analyst.stop();
+      if (S.tab === 'play' && S.game) analyze();
+    }
+    if ('net' in ch) syncLevel();
+    renderEngineChip();
+  });
+  onEngineDownload((p) => {
+    if (p.failed) {
+      S.download = null;
+      toast('The full Stockfish network couldn\'t load here, so the lite one is running instead.');
+      $('engineStatus').className = 'msg bad';
+      $('engineStatus').textContent = `The full network couldn't load (${p.failed}). Lite is running instead.`;
+    } else {
+      S.download = p.done ? null : p;
+      if (dlg.open) {
+        $('engineStatus').className = 'msg muted';
+        $('engineStatus').textContent = p.done ? 'The full network is loaded.' : `Downloading the full network: ${Math.round(p.loaded / 1048576)} of ${Math.round(p.total / 1048576)} MB.`;
+      }
+      if (!p.done && S.tab === 'play') {
+        $('engineInfo').textContent = `Downloading the full Stockfish network: ${Math.round(p.loaded / 1048576)} of ${Math.round(p.total / 1048576)} MB (only the first time)…`;
+      }
+    }
+    renderEngineChip();
+  });
+}
+
 function solverWorker() {
   return new Worker(new URL('./solver-worker.js', import.meta.url), { type: 'module' });
 }
@@ -765,26 +1245,37 @@ function stopSearch(owner, { silent = false } = {}) {
   if (run && run.status === 'searching' && !silent) { run.status = 'stopped'; renderResults(owner); gradeRun(run); }
 }
 
-/** Parses a search time such as "45", "45s", "2m" or "1.5 min" into milliseconds, or null if it isn't one. */
+const MAX_SEARCH_MS = 12 * 3600 * 1000;
+const UNIT = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)?(?![a-z])/g;
+
 function parseSearchTime(text) {
-  const m = /^\s*(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?|m|min|mins|minutes?)?\s*$/i.exec(String(text));
-  if (!m) return null;
-  const unit = (m[2] || 's').toLowerCase();
-  const ms = Math.round(parseFloat(m[1]) * (unit.startsWith('m') ? 60000 : 1000));
-  return ms >= 5000 && ms <= 3600000 ? ms : null;
+  const t = String(text ?? '').trim().toLowerCase();
+  if (!t) return null;
+  let ms;
+  const clock = /^(\d+):([0-5]?\d)(?::([0-5]?\d))?$/.exec(t);
+  if (clock) {
+    const [a, b, c] = [clock[1], clock[2], clock[3]].map((x) => (x == null ? null : +x));
+    ms = (c == null ? a * 60 + b : a * 3600 + b * 60 + c) * 1000;
+  } else {
+    if (t.replace(UNIT, '').replace(/\band\b|[\s,]/g, '')) return null;
+    ms = 0;
+    for (const [, n, u = 's'] of t.matchAll(UNIT)) ms += parseFloat(n) * (u[0] === 'h' ? 3600000 : u[0] === 'm' ? 60000 : 1000);
+  }
+  ms = Math.round(ms);
+  return ms >= 5000 && ms <= MAX_SEARCH_MS ? ms : null;
 }
 
-/** How many guided games to aim for at a given search time: 3 at 10 s, 6 at 30 s, 8 at 1 min, 12 at 3 min, then one more per extra minute. */
-function guidedCountFor(ms) {
-  const pts = [[10000, 3], [30000, 6], [60000, 8], [180000, 12]];
-  if (ms <= pts[0][0]) return pts[0][1];
-  for (let i = 1; i < pts.length; i++) {
-    if (ms <= pts[i][0]) {
-      const [t0, c0] = pts[i - 1], [t1, c1] = pts[i];
-      return Math.round(c0 + (c1 - c0) * (ms - t0) / (t1 - t0));
-    }
-  }
-  return Math.min(30, 12 + Math.floor((ms - 180000) / 60000));
+function durationText(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return [h && `${h} h`, m && `${m} min`, (r || (!h && !m)) && `${r} s`].filter(Boolean).join(' ');
+}
+
+function pliesFromFen(fen) {
+  const p = fen.split(' ');
+  const n = +(p[5] || 1);
+  const ply = 2 * (n - 1) + (p[1] === 'b' ? 1 : 0);
+  return ply > 1 ? ply : null;
 }
 
 async function runSearch(owner) {
@@ -798,16 +1289,24 @@ async function runSearch(owner) {
   if (start && !info(start).ok) { toast(info(start).error); return; }
   const timeBox = $(isPath ? 'pathTime' : 'traceTime');
   const time = parseSearchTime(timeBox.value);
-  if (time == null) { toast('Search time: type seconds (45), or add s or m (45s, 2m, 1.5 min). Between 5 seconds and 1 hour.'); return; }
+  if (time == null) {
+    timeBox.setAttribute('aria-invalid', 'true');
+    toast('Search time: type seconds (45), or add a unit (45s, 2m, 1h 30m), or use 2:30. Between 5 seconds and 12 hours.');
+    timeBox.focus({ preventScroll: true });
+    return;
+  }
+  timeBox.removeAttribute('aria-invalid');
   stopSearch(owner, { silent: true });
   grader.cancelAll();
+  applySearchSettings();
   if (S.replay?.owner === owner) S.replay = null;
   const mode = isPath ? S.pathMode : S.traceMode;
   const opts = isPath ? { ignore_side_to_move: S.ignoreStm, pieces_anywhere: S.match === 'loose' } : {};
+  const t0 = performance.now();
   const run = {
     owner, start: start ? info(start).fen : START, target: ti.fen, mode, opts, time,
     games: [], reach: null, reports: {}, progress: {}, status: 'checking', sort: 'grade', error: null,
-    side: isPath ? S.side : null, t0: performance.now(),
+    side: isPath ? S.side : null, t0, deadline: t0 + time, masters: null, nextGid: 0,
   };
   S.results[owner] = run;
   $(owner + 'Run').disabled = true;
@@ -823,9 +1322,16 @@ async function runSearch(owner) {
   if (!run.reach.possible) { finishRun(run, 'impossible'); return; }
   run.status = 'searching';
   renderResults(owner);
-  const modes = mode === 'both' ? ['shortest', 'realistic'] : [mode];
-  await Promise.all(modes.map(async (m) => {
-    const req = { start_fen: start ? run.start : null, target_fen: run.target, mode: m, max_solutions: 20, time_limit_ms: time, match_opts: opts };
+  const masters = !isPath && fenKey(run.start) === fenKey(START) ? lookupMasters(run) : null;
+  const lichessGames = !isPath && fenKey(run.start) === fenKey(START) && lichessSession() ? lookupLichessGames(run) : null;
+  const guided = mode !== 'shortest' && FEAT.guide;
+  const guidedRun = guided ? runGuided(run) : null;
+  const share = (f, lo, hi) => Math.round(Math.max(lo, Math.min(hi, time * f)));
+  const plan = [];
+  if (mode !== 'realistic') plan.push(['shortest', guided ? share(0.2, 3000, 90000) : time]);
+  if (mode !== 'shortest') plan.push(['realistic', guided ? share(0.12, 3000, 45000) : time]);
+  await Promise.all(plan.map(async ([m, ms]) => {
+    const req = { start_fen: start ? run.start : null, target_fen: run.target, mode: m, max_solutions: 20, time_limit_ms: ms, match_opts: opts };
     const res = await workerCall(owner, { type: 'solve', req }, (p) => {
       if (S.results[owner] !== run) return;
       run.progress[m] = p;
@@ -839,36 +1345,111 @@ async function runSearch(owner) {
     renderResults(owner);
   }));
   if (S.results[owner] !== run) return;
-  if (mode !== 'shortest' && run.status === 'searching' && FEAT.guide) await runGuided(run);
+  if (guidedRun) await guidedRun;
+  if (S.results[owner] !== run) return;
+  if (masters) await masters;
+  if (lichessGames) await lichessGames;
   if (S.results[owner] !== run) return;
   if (run.status === 'searching') finishRun(run, 'done');
 }
 
-/** Stockfish-guided games: the engine chooses, the solver keeps the target reachable. */
 async function runGuided(run) {
   const owner = run.owner;
-  const sr = run.reports.shortest;
-  let base = sr?.shortest_plies ?? null;
-  if (base == null) {
-    const lens = run.games.filter((g) => !g.kinds.has('yours')).map((g) => g.plies);
-    base = lens.length ? Math.min(...lens) : run.reach.lower_bound_plies;
-  }
-  const count = guidedCountFor(run.time);
-  const known = run.games.filter((g) => !g.kinds.has('yours')).sort((a, b) => a.plies - b.plies)[0];
-  const gs = new GuidedSearch();
+  const es = engineSettings();
+  const engines = es.searchEngines || autoSearchEngines();
+  const book = await loadBook();
+  if (S.results[owner] !== run || run.status !== 'searching') return;
+  const nodes = evalCache.nodes;
+  const gs = new GuidedSearch({
+    cache: evalCache, engines, book, profile: searchProfile,
+    settings: { rankNodes: Math.round(nodes * 0.8), progressNodes: Math.round(nodes * 0.4) },
+  });
   S.guides[owner] = gs;
-  run.guided = { done: 0, total: count, step: 0, budget: base };
+  const real = (g) => g.kinds.has('yours') || g.kinds.has('master') || g.kinds.has('lichess');
+  const guides = () => run.games.filter((g) => g.grade?.score != null && real(g))
+    .sort((a, b) => b.grade.score - a.grade.score).slice(0, 4).map((g) => g.uci);
+  const seeds = () => run.games.filter((g) => g.grade?.score != null && !real(g) && (g.kinds.has('realistic') || g.kinds.has('shortest')))
+    .sort((a, b) => b.grade.score - a.grade.score).slice(0, 4).map((g) => g.uci);
+  const hintA = fenKey(run.start) === fenKey(START) ? 0 : pliesFromFen(run.start);
+  const hintB = pliesFromFen(run.target);
+  const lengthHint = hintB != null && hintA != null && hintB > hintA ? hintB - hintA : null;
+  run.guided = { phase: 'start', games: 0 };
   renderResults(owner);
   try {
     await gs.run({
-      start: run.start, target: run.target, opts: run.opts, base, count, witness: known ? known.uci : null,
+      start: run.start, target: run.target, opts: run.opts, deadline: run.deadline - 500,
+      minPlies: run.reach.lower_bound_plies, knownPlies: () => run.reports.shortest?.shortest_plies ?? null, lengthHint, seeds, guides,
       after: (fen, u) => JSON.parse(W.apply_uci(fen, u)).fen,
-      onGame: (line) => { if (S.results[owner] === run) { addGames(run, [{ uci: line, plies: line.length, plan_id: -1, score: 0 }], 'guided'); throttledResults(owner); } },
+      onGame: (line, replaces, grade) => {
+        if (S.results[owner] !== run) return;
+        addGames(run, [{ uci: line, plies: line.length, plan_id: -1, score: 0, grade }], 'guided', replaces);
+        throttledResults(owner);
+      },
       onProgress: (p) => { if (S.results[owner] === run) { run.guided = p; throttledResults(owner); } },
     });
-  } catch { /* stopped */ }
+  } catch (err) {
+    console.warn('guided search stopped:', err);
+  }
   if (S.guides[owner] === gs) S.guides[owner] = null;
+  for (const e of gs.engines) e.terminate();
   run.guided = null;
+}
+
+function samePosition(a, b) {
+  const x = a.split(' '), y = b.split(' ');
+  return x[0] === y[0] && x[1] === y[1] && x[2] === y[2] && (x[3] === y[3] || x[3] === '-' || y[3] === '-');
+}
+
+async function lookupMasters(run) {
+  const owner = run.owner;
+  run.masters = { status: 'looking' };
+  throttledResults(owner);
+  const r = await masterGames(run.target, { max: 8 });
+  if (S.results[owner] !== run) return;
+  if (r.error) { run.masters = { status: 'error', error: r.error }; throttledResults(owner); return; }
+  run.masters = { status: 'done', total: r.total, added: 0 };
+  for (const mg of r.games.slice(0, 5)) {
+    const pgn = await masterPgn(mg.id);
+    if (S.results[owner] !== run) return;
+    if (!pgn) continue;
+    const p = JSON.parse(W.parse_game(pgn));
+    if (!p.ok || fenKey(p.start_fen) !== fenKey(START)) continue;
+    const idx = p.moves.findIndex((m) => samePosition(m.fen, run.target));
+    if (idx < 0) continue;
+    const uci = p.moves.slice(0, idx + 1).map((m) => m.u);
+    addGames(run, [{ uci, plies: uci.length, plan_id: -1, score: 0, meta: mg }], 'master');
+    run.masters.added++;
+    throttledResults(owner);
+  }
+  throttledResults(owner);
+}
+
+async function lookupLichessGames(run) {
+  const owner = run.owner;
+  run.lichess = { status: 'looking' };
+  throttledResults(owner);
+  try {
+    const j = await lichessExplorer(run.target, { ratings: [2200, 2500], topGames: 8, moves: 0 });
+    if (S.results[owner] !== run) return;
+    run.lichess = { status: 'done', total: (j.white || 0) + (j.draws || 0) + (j.black || 0), added: 0 };
+    for (const tg of (j.topGames || []).slice(0, 5)) {
+      const pgn = await lichessGamePgn(tg.id);
+      if (S.results[owner] !== run) return;
+      if (!pgn) continue;
+      const p = JSON.parse(W.parse_game(pgn));
+      if (!p.ok || fenKey(p.start_fen) !== fenKey(START)) continue;
+      const idx = p.moves.findIndex((m) => samePosition(m.fen, run.target));
+      if (idx < 0) continue;
+      const uci = p.moves.slice(0, idx + 1).map((m) => m.u);
+      const meta = { white: tg.white?.name || '?', whiteElo: tg.white?.rating || null, black: tg.black?.name || '?', blackElo: tg.black?.rating || null, year: tg.year || null, site: 'lichess', url: `https://lichess.org/${tg.id}` };
+      addGames(run, [{ uci, plies: uci.length, plan_id: -1, score: 0, meta }], 'lichess');
+      run.lichess.added++;
+      throttledResults(owner);
+    }
+  } catch (err) {
+    if (S.results[owner] === run) run.lichess = { status: 'error', error: err.message };
+  }
+  throttledResults(owner);
 }
 
 function finishRun(run, status, error) {
@@ -885,10 +1466,10 @@ function addYourGame(run) {
   if (!L || fenKey(L.start_fen) !== fenKey(START) || !L.pick) return;
   if (fenKey(L.moves[L.pick - 1].fen) !== fenKey(run.target)) return;
   const mv = L.moves.slice(0, L.pick);
-  addGames(run, [{ uci: mv.map((m) => m.u), san: mv.map((m) => m.s), plies: mv.length, plan_id: -1, score: 0 }], 'yours');
+  addGames(run, [{ uci: mv.map((m) => m.u), san: mv.map((m) => m.s), plies: mv.length, plan_id: -1, score: 0, meta: L.meta }], 'yours');
 }
 
-function addGames(run, sols, kind) {
+function addGames(run, sols, kind, replaces = null) {
   let added = false;
   for (const s of sols || []) {
     const id = s.uci.join(' ');
@@ -896,14 +1477,19 @@ function addGames(run, sols, kind) {
     if (!g) {
       const line = replay(run.start, s.uci);
       if (line.length !== s.uci.length) continue;
-      g = { id, gid: run.games.length + 1, uci: s.uci, san: line.map((m) => m.s), fens: line.map((m) => m.fen), plies: s.uci.length, plan: s.plan_id, score: s.score, kinds: new Set(), grade: null };
+      g = { id, gid: ++run.nextGid, uci: s.uci, san: line.map((m) => m.s), fens: line.map((m) => m.fen), plies: s.uci.length, plan: s.plan_id, score: s.score, kinds: new Set(), grade: s.grade || null, meta: s.meta || null };
       run.games.push(g);
       added = true;
     }
     g.kinds.add(kind);
+    if (s.meta && !g.meta) g.meta = s.meta;
   }
-  if (added && run.status !== 'searching' && run.status !== 'checking') gradeRun(run);
-  else if (added) gradeRun(run);
+  if (replaces) {
+    const old = run.games.find((x) => x.id === replaces.join(' '));
+    const replaying = S.replay?.owner === run.owner && S.replay.gid === old?.gid;
+    if (old && !replaying && old.kinds.size === 1 && old.kinds.has('guided')) run.games = run.games.filter((x) => x !== old);
+  }
+  if (added) gradeRun(run);
 }
 
 function gradeRun(run) {
@@ -929,10 +1515,12 @@ function findGame(rep) {
   return S.results[rep.owner]?.games.find((g) => g.gid === rep.gid) || null;
 }
 
+const gradeOf = (g) => g.grade?.score ?? -1;
+const errorsOf = (g) => (g.grade ? g.grade.blunders * 10 + g.grade.mistakes : 99);
 function sortedGames(run) {
   const gs = run.games.slice();
-  if (run.sort === 'length') gs.sort((a, b) => a.plies - b.plies || (b.grade?.accuracy ?? -1) - (a.grade?.accuracy ?? -1));
-  else gs.sort((a, b) => (b.grade?.accuracy ?? -1) - (a.grade?.accuracy ?? -1) || a.plies - b.plies);
+  if (run.sort === 'length') gs.sort((a, b) => a.plies - b.plies || gradeOf(b) - gradeOf(a));
+  else gs.sort((a, b) => gradeOf(b) - gradeOf(a) || errorsOf(a) - errorsOf(b) || a.plies - b.plies);
   return gs;
 }
 
@@ -964,10 +1552,25 @@ function renderResults(owner) {
       ? prog.map(([m, p]) => `<span>${m === 'shortest' ? 'Shortest' : 'Realistic'}: ${esc(p.phase || 'searching')}${p.current_bound ? ` · trying ${p.current_bound} plies` : ''} · ${fmt(p.nodes)} positions · ${(p.elapsed_ms / 1000).toFixed(1)} s</span>`).join('')
       : '<span>Starting the search…</span>';
     const gd = run.guided;
-    const gl = gd ? `<span>Stockfish-guided search: pass ${Math.min(gd.done + 1, gd.total)} of ${gd.total}${gd.step ? ` · ply ${gd.step} of up to ${gd.budget}` : ''}</span>` : '';
-    html += `<div class="progress">${prog.length || !gd ? lines : ''}${gl}<div class="bar"><i></i></div></div>`;
+    let gl = '';
+    if (gd) {
+      const doing = gd.phase === 'repair' ? `improving the best game (around move ${Math.ceil((gd.move || 1) / 2)})`
+        : gd.phase === 'beam' ? `pass ${gd.pass} · ply ${gd.ply} of up to ${gd.maxPly}` : 'starting';
+      const found = gd.games ? ` · ${gd.games} game${gd.games === 1 ? '' : 's'} so far, best ${Math.round(gd.best)}%` : '';
+      gl = `<span>Stockfish-guided search: ${doing}${found}</span>`;
+    }
+    const left = Math.max(0, run.deadline - performance.now());
+    html += `<div class="progress">${prog.length || !gd ? lines : ''}${gl}<span>${durationText(left)} left</span><div class="bar"><i></i></div></div>`;
   }
   if (run.status === 'stopped') html += `<p class="msg warn">Stopped. Showing what was found before you stopped it.</p>`;
+  const M = run.masters;
+  if (M?.status === 'looking') html += `<p class="msg muted small">Looking for master games that reached this position…</p>`;
+  else if (M?.status === 'error') html += `<p class="msg muted small">Master games: skipped, because ${esc(M.error)}.</p>`;
+  else if (M?.status === 'done') html += `<p class="msg muted small">${M.total ? `The lichess masters database has ${fmt(M.total)} game${M.total === 1 ? '' : 's'} that reached this position${M.added ? `; ${M.added} ${M.added === 1 ? 'is' : 'are'} listed below` : ''}.` : 'No master game in the lichess database reached this exact position.'}</p>`;
+  const LG = run.lichess;
+  if (LG?.status === 'looking') html += `<p class="msg muted small">Looking for lichess games rated 2200+ that reached this position…</p>`;
+  else if (LG?.status === 'error') html += `<p class="msg muted small">lichess games: skipped, because ${esc(LG.error)}</p>`;
+  else if (LG?.status === 'done') html += `<p class="msg muted small">${LG.total ? `lichess has ${fmt(LG.total)} rated game${LG.total === 1 ? '' : 's'} between players rated 2200+ that reached this position${LG.added ? `; ${LG.added} ${LG.added === 1 ? 'is' : 'are'} listed below` : ''}.` : 'No lichess game between players rated 2200+ reached this exact position.'}</p>`;
 
   const sr = run.reports.shortest;
   const rr = run.reports.realistic;
@@ -990,27 +1593,41 @@ function renderResults(owner) {
     if (run.gradeErr) html += `<p class="msg warn small">Couldn't grade: ${esc(run.gradeErr)}</p>`;
     else if (pending) html += `<p class="msg muted small">Grading with Stockfish: ${run.games.length - pending} of ${run.games.length} done.</p>`;
     html += `<ol class="games">`;
-    for (const g of sortedGames(run)) {
+    const shown = sortedGames(run);
+    const SHOW = 40;
+    for (const g of shown.slice(0, SHOW)) {
       const active = S.replay?.owner === owner && S.replay.gid === g.gid;
       const tags = [];
       if (g.kinds.has('yours')) tags.push('<span class="tag yours">Your game</span>');
+      if (g.kinds.has('master')) tags.push('<span class="tag master">Master game</span>');
+      if (g.kinds.has('lichess')) tags.push('<span class="tag master">lichess game</span>');
       if (g.kinds.has('shortest')) tags.push('<span class="tag short">Shortest</span>');
       if (g.kinds.has('realistic')) tags.push('<span class="tag real">Realistic</span>');
       if (g.kinds.has('guided')) tags.push('<span class="tag guided">Engine-guided</span>');
       if (sr?.plan_count > 1 && g.plan >= 0 && g.kinds.has('shortest')) tags.push(`<span class="tag">Plan ${g.plan + 1}</span>`);
       let grade = `<span class="grade muted"><small>${g.gradeErr ? 'not graded' : g.grading ? `grading ${Math.round((g.gradeStep || 0) * 100)}%` : 'waiting to grade'}</small></span>`;
-      if (g.grade) {
+      if (g.grade?.score != null) {
         const G = g.grade;
-        const flags = [G.blunders && `${G.blunders} blunder${G.blunders > 1 ? 's' : ''}`, G.mistakes && `${G.mistakes} mistake${G.mistakes > 1 ? 's' : ''}`].filter(Boolean).join(', ');
-        grade = `<span class="grade" title="Average move accuracy from Stockfish">${Math.round(G.accuracy)}%<small>W ${Math.round(G.white ?? 0)} · B ${Math.round(G.black ?? 0)}${flags ? ' · ' + flags : ''}</small></span>`;
+        const side = (c, name) => {
+          const P = G.sides[c];
+          if (P.accuracy == null) return '';
+          const bad = [P.blunders && `${P.blunders} blunder${P.blunders > 1 ? 's' : ''}`, P.mistakes && `${P.mistakes} mistake${P.mistakes > 1 ? 's' : ''}`].filter(Boolean);
+          return `${name} ${Math.round(P.accuracy)}%${bad.length ? ` (${bad.join(', ')})` : ''}`;
+        };
+        const sides = [side('w', 'White'), side('b', 'Black')].filter(Boolean).join(' · ');
+        grade = `<span class="grade" title="Accuracy as lichess computes it, from Stockfish: the average of both sides">${Math.round(G.score)}%<small>${sides}</small></span>`;
       }
+      const acc = g.meta?.accuracy;
+      const site = acc && acc.white != null && acc.black != null ? ` · ${esc(g.meta.site)}'s accuracy ${esc(acc.white.toFixed(1))} / ${esc(acc.black.toFixed(1))}` : '';
+      const who = g.meta ? `<p class="g-who">${esc(g.meta.white)}${g.meta.whiteElo ? ` (${esc(g.meta.whiteElo)})` : ''} – ${esc(g.meta.black)}${g.meta.blackElo ? ` (${esc(g.meta.blackElo)})` : ''}${g.meta.year ? `, ${esc(g.meta.year)}` : ''}${site}</p>` : '';
       html += `<li class="game${active ? ' active' : ''}" data-gid="${g.gid}">
-        <div class="g-head">${tags.join('')}<span class="g-len">${plyText(g.plies)}</span>${grade}</div>
+        <div class="g-head">${tags.join('')}<span class="g-len">${plyText(g.plies)}</span>${grade}</div>${who}
         <p class="g-moves">${sanHtml(run.start, g.san, isPath ? run.side : null)}</p>
         <div class="row"><button data-act="replay">${active ? 'Replaying' : 'Replay'}</button><button data-act="pgn">Copy PGN</button><button data-act="play">Play it out</button></div>
       </li>`;
     }
     html += `</ol>`;
+    if (shown.length > SHOW) html += `<p class="msg muted small">${fmt(shown.length - SHOW)} more game${shown.length - SHOW === 1 ? '' : 's'} not shown.</p>`;
   }
   out.innerHTML = html;
 }
@@ -1083,10 +1700,10 @@ function renderSlots() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Navigation and keyboard
-// ---------------------------------------------------------------------------
 function nav(where) {
+  if (S.tab === 'review' && review.nav(where)) return;
+  if (S.tab === 'puzzles' && trainer.nav(where)) return;
+  if (S.tab === 'lessons' && lessons.nav(where)) return;
   if (S.replay && S.replay.owner === S.tab) {
     const g = findGame(S.replay);
     if (!g) return;
@@ -1100,8 +1717,10 @@ function nav(where) {
     S.playGen++;
     bot.stop();
     S.thinking = false;
+    S.coach = null;
     render();
     analyze();
+    updateThreat();
     return;
   }
   if (S.tab === 'setup' && S.setupSub === 'moves' && S.loaded) {
@@ -1110,16 +1729,14 @@ function nav(where) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Hot-reload state
-// ---------------------------------------------------------------------------
 function snapshotState() {
   return {
     tab: S.tab, setupSub: S.setupSub, src: S.src, setupFen: S.setupFen, orientation: S.orientation,
     game: S.game ? { start: S.game.start, moves: S.game.moves, ply: S.game.ply } : null,
-    opp: S.opp, userColor: S.userColor, level: S.level, evalOn: S.evalOn, arrowOn: S.arrowOn, linesOn: S.linesOn,
+    opp: S.opp, userColor: S.userColor, level: S.level, levels: 2, think: S.think, evalOn: S.evalOn, arrowOn: S.arrowOn, linesOn: S.linesOn,
+    threatOn: S.threatOn, coachOn: S.coachOn, maiaElo: S.maiaElo,
     A: S.A, B: S.B, side: S.side, match: S.match, ignoreStm: S.ignoreStm, traceMode: S.traceMode, pathMode: S.pathMode,
-    movesText: $('movesText').value,
+    movesText: $('movesText').value, loadedMeta: S.loaded?.meta || null,
   };
 }
 let snapTimer = null;
@@ -1132,9 +1749,67 @@ function snapshot() {
   }, 400);
 }
 
-// ---------------------------------------------------------------------------
-// Boot
-// ---------------------------------------------------------------------------
+const myNames = () => store.get('myNames', []);
+function rememberName(name) {
+  const n = String(name || '').trim();
+  if (!n) return;
+  store.set('myNames', [n, ...myNames().filter((x) => x.toLowerCase() !== n.toLowerCase())].slice(0, 4));
+}
+
+function playFrom(start, moves, { both = false } = {}) {
+  const fen = moves.length ? moves[moves.length - 1].fen : start;
+  if (both) { S.opp = 'none'; setSeg('oppSeg', 'opp', 'none'); $('engineOpts').hidden = true; }
+  else if (vsBot()) { S.userColor = info(fen).turn === 'b' ? 'b' : 'w'; setSeg('colorSeg', 'color', S.userColor); }
+  setTab('play');
+  newGame(start, moves);
+  if (!vsBot()) S.orientation = info(fen).turn === 'b' ? 'black' : 'white';
+  render();
+}
+
+function trainingContext(tab) {
+  return {
+    $, $$, esc, board, info, destsOf, replay, store, toast, setSeg, setTab, render,
+    apply: (fen, u) => JSON.parse(W.apply_uci(fen, u)),
+    parseMoves: (text) => { const r = JSON.parse(W.parse_game(text)); return r.ok && !r.error ? r : null; },
+    status: (t) => { $('status').textContent = t; },
+    showNavs: () => { $('navs').hidden = false; },
+    setOrientation: (o) => { S.orient[tab] = o; },
+    startFen: START, setupFen: () => S.setupFen,
+    loadedGame: () => S.loaded, playGame: () => S.game,
+    engineSettings, autoEngines: autoSearchEngines, loadBook,
+    myNames, rememberName,
+    playFrom: (start, moves) => playFrom(start, moves, { both: S.tab === 'puzzles' }),
+    addMistakes: (cards) => addMistakeCards(cards),
+    gotoMistakes: () => { setTab('puzzles'); trainer.showMistakes(); },
+    startDrill: (o) => trainer.startDrill(o),
+    practiseTheme: (t) => { setTab('puzzles'); trainer.practiseTheme(t); },
+    lessonProgress,
+    gotoSetupMoves: () => { setTab('setup'); setSetupSub('moves'); },
+    reviewLoaded: () => { setTab('review'); review.reviewNow('loaded'); },
+    miniBoard: (fen, o) => miniBoard(fen, { orientation: 'white', ...o }),
+    solveRetro,
+  };
+}
+
+function solveRetro(req) {
+  return new Promise((resolve) => {
+    const w = solverWorker();
+    const timer = setTimeout(() => { w.terminate(); resolve({ ok: false, error: 'timeout' }); }, (req.time_limit_ms || 5000) + 15000);
+    w.onmessage = (e) => { if (e.data.type === 'done') { clearTimeout(timer); w.terminate(); resolve(e.data.result); } };
+    w.onerror = (e) => { clearTimeout(timer); w.terminate(); resolve({ ok: false, error: e.message || 'The solver crashed.' }); };
+    w.postMessage({ id: 1, type: 'solve', req });
+  });
+}
+
+function renderLichessNote() {
+  const el = $('lichessNote');
+  if (!el) return;
+  const s = lichessSession();
+  el.innerHTML = s
+    ? `Signed in to lichess${s.user ? ` as <b>${esc(s.user)}</b>` : ''}: rated lichess games between players rated 2200+ that reached the position are searched too. <button class="linkish" data-lichess="out">Sign out</button>`
+    : `<button class="linkish" data-lichess="in">Sign in with lichess</button> to also search lichess's rated games between strong players (2200+), not just master games.`;
+}
+
 function bindUi() {
   for (const b of $$('.tabs button')) b.addEventListener('click', () => setTab(b.dataset.tab));
   $('setupSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-sub]'); if (b) setSetupSub(b.dataset.sub); });
@@ -1160,6 +1835,7 @@ function bindUi() {
     const tag = document.activeElement?.tagName;
     if (tag === 'TEXTAREA' || tag === 'INPUT') return;
     const text = e.clipboardData?.getData('text');
+    if (text && looksLikeGameLink(text)) { e.preventDefault(); setSetupSub('moves'); $('importBox').value = text.trim(); runImport(text.trim()); return; }
     if (text && text.trim()) { e.preventDefault(); setSetupSub('moves'); $('movesText').value = text; loadMoves(); }
   });
   $('findBoard').addEventListener('click', findBoard);
@@ -1170,6 +1846,19 @@ function bindUi() {
   $('learnRead').addEventListener('click', learnReading);
 
   $('loadMoves').addEventListener('click', loadMoves);
+  $('importGo').addEventListener('click', () => runImport($('importBox').value));
+  $('importBox').addEventListener('keydown', (e) => { if (e.key === 'Enter') runImport($('importBox').value); });
+  $('importBox').addEventListener('paste', (e) => {
+    const text = e.clipboardData?.getData('text');
+    if (text && looksLikeGameLink(text)) { e.preventDefault(); $('importBox').value = text.trim(); runImport(text.trim()); }
+  });
+  const findWith = () => { const u = $('importUser').value.trim(); if (u) runImport(S.importPending || $('importBox').value, u); };
+  $('importUserGo').addEventListener('click', findWith);
+  $('importUser').addEventListener('keydown', (e) => { if (e.key === 'Enter') findWith(); });
+  $('importList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-game]');
+    if (b && S.importList) loadImported(S.importList[+b.dataset.game]);
+  });
   $('movesText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) loadMoves(); });
   $('movesSlider').addEventListener('input', (e) => pickLoaded(+e.target.value));
   $('movesList').addEventListener('click', (e) => { const b = e.target.closest('[data-ply]'); if (b) pickLoaded(+b.dataset.ply); });
@@ -1194,6 +1883,7 @@ function bindUi() {
     if (!validateSetup()) return;
     const t = b.dataset.goto;
     if (t === 'play') { setTab('play'); newGame(); }
+    else if (t === 'review') { setTab('review'); review.reviewNow('loaded'); }
     else if (t === 'path') {
       if (!S.A) S.A = info(S.setupFen).fen; else S.B = info(S.setupFen).fen;
       S.pathShow = S.B ? 'B' : 'A';
@@ -1203,13 +1893,13 @@ function bindUi() {
   });
   document.addEventListener('click', (e) => { if (e.target.closest('[data-goto-setup]')) setTab('setup'); });
 
-  // play
   $('oppSeg').addEventListener('click', (e) => {
     const b = e.target.closest('[data-opp]');
     if (!b) return;
     S.opp = b.dataset.opp;
     setSeg('oppSeg', 'opp', S.opp);
-    $('engineOpts').hidden = S.opp !== 'engine';
+    $('engineOpts').hidden = !vsBot();
+    syncOpponent();
     S.playGen++; bot.stop(); S.thinking = false;
     render(); afterMove();
   });
@@ -1222,10 +1912,25 @@ function bindUi() {
     S.playGen++; bot.stop(); S.thinking = false;
     render(); afterMove();
   });
-  $('level').addEventListener('input', (e) => { S.level = +e.target.value; $('levelOut').textContent = LEVELS[S.level].label; snapshot(); });
+  $('level').addEventListener('input', (e) => { S.level = +e.target.value; syncLevel(); snapshot(); });
+  $('maiaElo').addEventListener('change', (e) => { S.maiaElo = +e.target.value; snapshot(); });
+  $('thinkTime').addEventListener('change', (e) => { S.think = +e.target.value; syncLevel(); snapshot(); });
+  bindEngineDialog();
   for (const [id, key] of [['evalOn', 'evalOn'], ['arrowOn', 'arrowOn'], ['linesOn', 'linesOn']]) {
     $(id).addEventListener('change', (e) => { S[key] = e.target.checked; if (S.analysis) S.analysis.running = false; analyst.stop(); render(); analyze(); });
   }
+  $('threatOn').addEventListener('change', (e) => { S.threatOn = e.target.checked; S.threat = null; updateThreat(); render(); snapshot(); });
+  $('coachOn').addEventListener('change', (e) => { S.coachOn = e.target.checked; S.coach = null; S.coachSaid = null; renderCoach(); render(); snapshot(); });
+  $('coachBox').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-coach]');
+    const c = S.coach;
+    if (!b || !c) return;
+    S.coach = null;
+    if (b.dataset.coach === 'play') { S.coachSaid = { text: `you played ${c.san} anyway.` }; commitUserMove(c.u); }
+    else S.coachSaid = { text: `took back ${c.san}. Your move.` };
+    renderCoach();
+    render();
+  });
   $('newGame').addEventListener('click', () => newGame());
   $('takeback').addEventListener('click', takeback);
   $('hint').addEventListener('click', hint);
@@ -1238,12 +1943,31 @@ function bindUi() {
   });
   $('copyPgn').addEventListener('click', () => S.game && copyText(W.to_pgn(S.game.start, JSON.stringify(S.game.moves.map((m) => m.u)), 'Retrograde game'), 'PGN'));
   $('copyFen').addEventListener('click', () => S.game && copyText(gameFen(), 'FEN'));
+  $('reviewPlay').addEventListener('click', () => {
+    if (!S.game?.moves.length) { toast('Play some moves first.'); return; }
+    setTab('review');
+    review.reviewNow('play');
+  });
 
-  // trace / path
   $('traceMode').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) { S.traceMode = b.dataset.mode; setSeg('traceMode', 'mode', S.traceMode); } });
   $('pathMode').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) { S.pathMode = b.dataset.mode; setSeg('pathMode', 'mode', S.pathMode); } });
   $('traceRun').addEventListener('click', () => runSearch('trace'));
   $('pathRun').addEventListener('click', () => runSearch('path'));
+  for (const [id, note] of [['traceTime', 'traceTimeNote'], ['pathTime', 'pathTimeNote']]) {
+    const box = $(id), noteEl = $(note), plain = noteEl.textContent;
+    const check = () => {
+      const ms = parseSearchTime(box.value);
+      const bad = box.value.trim() !== '' && ms == null;
+      box.toggleAttribute('aria-invalid', bad);
+      if (bad) box.setAttribute('aria-invalid', 'true');
+      noteEl.textContent = bad ? 'That isn\'t a time between 5 seconds and 12 hours. Try 45, 45s, 2 min, 1h 30m or 2:30.'
+        : ms != null ? `Searches for ${durationText(ms)}. ${plain.replace(/^A number alone means seconds; 2:30 means minutes and seconds\. /, '')}` : plain;
+      noteEl.classList.toggle('bad', bad);
+    };
+    box.addEventListener('input', check);
+    box.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(id === 'traceTime' ? 'trace' : 'path'); });
+    check();
+  }
   $('traceStop').addEventListener('click', () => { stopSearch('trace'); finishRun(S.results.trace, 'stopped'); });
   $('pathStop').addEventListener('click', () => { stopSearch('path'); finishRun(S.results.path, 'stopped'); });
   $('traceOut').addEventListener('click', (e) => onResultsClick('trace', e));
@@ -1260,8 +1984,13 @@ function bindUi() {
   $('ignoreStm').addEventListener('change', (e) => { S.ignoreStm = e.target.checked; });
   $('sideSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-side]'); if (b) { S.side = b.dataset.side; setSeg('sideSeg', 'side', S.side); if (S.results.path) { S.results.path.side = S.side; renderResults('path'); } } });
 
-  // board bar
-  $('flip').addEventListener('click', () => { S.orientation = S.orientation === 'white' ? 'black' : 'white'; render(); if (S.tab === 'trace') renderTraceTarget(); if (S.tab === 'path') renderSlots(); });
+  $('flip').addEventListener('click', () => {
+    const o = orientationFor(S.tab) === 'white' ? 'black' : 'white';
+    if (OWN_ORIENT.has(S.tab)) S.orient[S.tab] = o; else S.orientation = o;
+    render();
+    if (S.tab === 'trace') renderTraceTarget();
+    if (S.tab === 'path') renderSlots();
+  });
   $('navFirst').addEventListener('click', () => nav('first'));
   $('navPrev').addEventListener('click', () => nav('prev'));
   $('navNext').addEventListener('click', () => nav('next'));
@@ -1277,6 +2006,13 @@ function bindUi() {
     else if (e.key === 'f' || e.key === 'F') $('flip').click();
   });
   window.addEventListener('hashchange', () => setTab(location.hash.slice(1), { push: false }));
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-lichess]');
+    if (!b) return;
+    if (b.dataset.lichess === 'in') signInWithLichess().catch((err) => toast(err.message));
+    else signOutOfLichess().then(() => toast('Signed out of lichess'));
+  });
+  onLichessSession(() => { renderLichessNote(); if (S.tab === 'progress') progress.onShow(); });
 }
 
 function restore(st) {
@@ -1284,25 +2020,31 @@ function restore(st) {
   try {
     Object.assign(S, {
       setupSub: st.setupSub || 'shot', src: st.src || 'screenshot', orientation: st.orientation || 'white',
-      opp: st.opp || 'engine', userColor: st.userColor || 'w', level: st.level ?? 3,
-      evalOn: st.evalOn ?? true, arrowOn: !!st.arrowOn, linesOn: !!st.linesOn,
+      opp: st.opp || 'engine', userColor: st.userColor || 'w',
+      level: st.levels === 2 ? Math.max(0, Math.min(LEVELS.length - 1, st.level ?? 3)) : [0, 1, 2, 3, 4, 6, 8, 12][st.level ?? 3] ?? 3,
+      think: THINK_TIMES.includes(st.think) ? st.think : 0,
+      evalOn: st.evalOn ?? true, arrowOn: !!st.arrowOn, linesOn: !!st.linesOn, threatOn: !!st.threatOn, coachOn: !!st.coachOn,
+      maiaElo: MAIA_LEVELS.includes(st.maiaElo) ? st.maiaElo : 1500,
       A: st.A || null, B: st.B || null, side: st.side || 'w', match: st.match || 'exact', ignoreStm: !!st.ignoreStm,
       traceMode: st.traceMode || 'both', pathMode: st.pathMode || 'both',
     });
     if (st.setupFen && info(st.setupFen).ok) setSetupFen(st.setupFen);
     if (st.game && info(st.game.start).ok) S.game = st.game;
-    if (st.movesText) $('movesText').value = st.movesText;
-  } catch { /* ignore bad saved state */ }
+    if (st.movesText) { $('movesText').value = st.movesText; restoreLoaded(st.movesText, st.loadedMeta); }
+  } catch {}
 }
 
 function syncControls() {
   setSeg('srcSeg', 'src', S.src);
   setSeg('oppSeg', 'opp', S.opp);
   setSeg('colorSeg', 'color', S.userColor);
-  $('engineOpts').hidden = S.opp !== 'engine';
+  $('engineOpts').hidden = !vsBot();
+  syncOpponent();
   $('level').value = S.level;
-  $('levelOut').textContent = LEVELS[S.level].label;
+  $('thinkTime').value = String(S.think);
+  syncLevel();
   $('evalOn').checked = S.evalOn; $('arrowOn').checked = S.arrowOn; $('linesOn').checked = S.linesOn;
+  $('threatOn').checked = S.threatOn; $('coachOn').checked = S.coachOn;
   setSeg('traceMode', 'mode', S.traceMode); setSeg('pathMode', 'mode', S.pathMode);
   setSeg('sideSeg', 'side', S.side); setSeg('matchSeg', 'match', S.match);
   $('ignoreStm').checked = S.ignoreStm;
@@ -1311,7 +2053,7 @@ function syncControls() {
   document.documentElement.dataset.board = theme;
 }
 
-async function start(hot) {
+async function start() {
   try {
     await init();
   } catch (err) {
@@ -1319,7 +2061,7 @@ async function start(hot) {
     return;
   }
   FEAT = JSON.parse(W.features());
-  FEAT.guide = FEAT.retro && typeof W.retro_children === 'function';
+  FEAT.guide = FEAT.retro && typeof W.retro_children === 'function' && typeof W.retro_bounds === 'function';
   board = new Board($('board'));
   board.onEdit = onEdit;
   board.onSquareTap = (sq) => {
@@ -1336,16 +2078,26 @@ async function start(hot) {
     if (keep) { S.reading.marks[sq] = keep; board.setMarks(S.reading.marks); }
   };
   buildPalette();
+  review = createReview(trainingContext('review'));
+  trainer = createTrainer(trainingContext('puzzles'));
+  lessons = createLessons(trainingContext('lessons'));
+  progress = createProgress(trainingContext('progress'));
   bindUi();
-  restore(hot && Object.keys(hot).length ? hot : store.get('session', null));
+  review.bind();
+  trainer.bind();
+  lessons.bind();
+  progress.bind();
+  restore(store.get('session', null));
   syncEditControls();
   validateSetup();
   syncControls();
   setSetupSub(S.setupSub);
-  window.claude?.hot?.snapshot?.(() => snapshotState());
   setTab(location.hash.slice(1) || 'setup', { push: false });
-  window.__retro = { S, W, board, info };
+  renderLichessNote();
+  finishLichessSignIn().then((r) => { if (r?.ok) toast(`Signed in to lichess${r.user ? ` as ${r.user}` : ''}`); else if (r?.error) toast(r.error); });
+  renderEngineChip();
+  engineAvailability().then(() => renderEngineChip());
+  window.__retro = { S, W, board, info, analyst, bot, grader, evalCache, engineSettings, updateEngineSettings, review, trainer, lessons, progress, drills: lessons.drills, openings: lessons.openings };
 }
 
-if (window.claude?.hot?.ready) window.claude.hot.ready(start);
-else start(window.claude?.hot?.data ?? {});
+start();

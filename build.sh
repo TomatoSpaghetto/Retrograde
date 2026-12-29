@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Builds the Rust crates to WebAssembly and writes the browser bindings to site/pkg.
-#   ./build.sh            full build (solver + image reader)
-#   ./build.sh --lite     chess helpers only (fast, for UI work)
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -13,6 +10,7 @@ cargo build --release --target wasm32-unknown-unknown \
 
 wasm-bindgen --target web --no-typescript --out-dir site/pkg \
   crates/web/target/wasm32-unknown-unknown/release/web.wasm
+if command -v node >/dev/null; then node tools/strip-comments.mjs site/pkg/web.js; fi
 
 if command -v wasm-opt >/dev/null; then
   wasm-opt -O3 \

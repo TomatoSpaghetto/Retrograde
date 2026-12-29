@@ -1,4 +1,3 @@
-//! Shared helpers for the eval / extract tools.
 #![allow(dead_code)]
 use serde::Deserialize;
 use std::io::BufRead;

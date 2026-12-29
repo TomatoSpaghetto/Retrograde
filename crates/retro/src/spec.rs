@@ -1,5 +1,3 @@
-//! Target specification: what counts as "reaching" the target (exact or with wildcards).
-
 use shakmaty::{
     fen::Fen, Bitboard, Board, CastlingMode, CastlingSide, Chess, Color, Piece, Position,
     PositionErrorKinds, Role, Setup, Square,
@@ -7,7 +5,6 @@ use shakmaty::{
 
 use crate::MatchOptions;
 
-/// A target piece that may stand anywhere (pieces_anywhere mode).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     Knight,
@@ -41,32 +38,20 @@ impl Slot {
 
 #[derive(Clone, Debug)]
 pub struct Target {
-    /// Target board as written in the FEN.
     pub raw_board: Board,
-    /// Target board with wildcard squares cleared.
     pub board: Board,
     pub wild: Bitboard,
     pub pieces_anywhere: bool,
     pub bishop_colors: bool,
-    /// Required side to move (None = ignored).
     pub turn: Option<Color>,
-    /// Side to move written in the FEN (for display / analysis).
     pub fen_turn: Color,
-    /// Required castling rights as rook squares (None = ignored).
     pub castling: Option<Bitboard>,
-    /// Required legal en passant square (None = ignored).
     pub ep: Option<Option<Square>>,
-    /// Pieces that must stand on exact squares, per colour.
     pub exact: [Vec<(Role, Square)>; 2],
-    /// Pieces that may stand anywhere (pieces_anywhere), per colour.
     pub slots: [Vec<Slot>; 2],
-    /// A lenient position built from the target, when possible (for check analysis).
     pub position: Option<Chess>,
-    /// shakmaty's complaints about the target as a concrete position.
     pub position_errors: PositionErrorKinds,
-    /// Notes produced while parsing (e.g. ignored castling rights).
     pub parse_notes: Vec<String>,
-    /// True when the target is a single concrete position (no wildcards).
     pub concrete: bool,
 }
 
@@ -88,7 +73,6 @@ pub fn parse_start(start_fen: Option<&str>) -> Result<Chess, String> {
                 Ok(p) => Ok(p),
                 Err(e) => {
                     let kinds = e.kinds();
-                    // Tolerate stale castling / en passant fields, nothing else.
                     let lenient = e
                         .ignore_invalid_castling_rights()
                         .or_else(|e| e.ignore_invalid_ep_square());
@@ -165,7 +149,6 @@ impl Target {
         let concrete = wild.is_empty() && !opts.pieces_anywhere;
         let mut parse_notes = Vec::new();
 
-        // Castling rights: keep only rights whose king and rook are on their home squares.
         let mut castle_bb = Bitboard::EMPTY;
         for color in Color::ALL {
             for side in [CastlingSide::KingSide, CastlingSide::QueenSide] {
@@ -187,7 +170,6 @@ impl Target {
             }
         }
 
-        // Lenient concrete position (needs both kings).
         let mut lenient_setup = setup.clone();
         lenient_setup.castling_rights = castle_bb;
         let (position, position_errors) = match lenient_setup.position::<Chess>(CastlingMode::Standard)
@@ -263,7 +245,6 @@ impl Target {
         })
     }
 
-    /// Number of target pieces (exact + slots) of a colour.
     pub fn count(&self, c: Color) -> u32 {
         (self.exact[ci(c)].len() + self.slots[ci(c)].len()) as u32
     }

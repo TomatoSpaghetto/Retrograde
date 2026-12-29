@@ -1,6 +1,3 @@
-//! Cheap "would a human play this?" scoring. Badness is measured in plies: 1.0 is roughly as bad
-//! as wasting a whole move; hanging a knight for nothing is about 3.
-
 use shakmaty::{Bitboard, Board, Chess, Color, Move, Position, Role, Square};
 
 pub fn value(r: Role) -> i32 {
@@ -14,8 +11,6 @@ pub fn value(r: Role) -> i32 {
     }
 }
 
-/// Static exchange: best material gain for `side` starting a capture sequence on `sq`
-/// (0 if it shouldn't capture or can't).
 pub fn see_gain(board: &Board, sq: Square, side: Color) -> i32 {
     let Some(target) = board.role_at(sq) else { return 0 };
     let mut occ = board.occupied();
@@ -60,28 +55,20 @@ fn least_valuable(board: &Board, sq: Square, side: Color, occ: Bitboard) -> Opti
     None
 }
 
-// Simplified evaluation function tables (rank 8 first, from White's point of view).
 #[rustfmt::skip]
 const PST: [[i8; 64]; 7] = [
-    // pawn
     [ 0,0,0,0,0,0,0,0, 50,50,50,50,50,50,50,50, 10,10,20,30,30,20,10,10, 5,5,10,25,25,10,5,5,
       0,0,0,20,20,0,0,0, 5,-5,-10,0,0,-10,-5,5, 5,10,10,-20,-20,10,10,5, 0,0,0,0,0,0,0,0 ],
-    // knight
     [ -50,-40,-30,-30,-30,-30,-40,-50, -40,-20,0,0,0,0,-20,-40, -30,0,10,15,15,10,0,-30, -30,5,15,20,20,15,5,-30,
       -30,0,15,20,20,15,0,-30, -30,5,10,15,15,10,5,-30, -40,-20,0,5,5,0,-20,-40, -50,-40,-30,-30,-30,-30,-40,-50 ],
-    // bishop
     [ -20,-10,-10,-10,-10,-10,-10,-20, -10,0,0,0,0,0,0,-10, -10,0,5,10,10,5,0,-10, -10,5,5,10,10,5,5,-10,
       -10,0,10,10,10,10,0,-10, -10,10,10,10,10,10,10,-10, -10,5,0,0,0,0,5,-10, -20,-10,-10,-10,-10,-10,-10,-20 ],
-    // rook
     [ 0,0,0,0,0,0,0,0, 5,10,10,10,10,10,10,5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5,
       -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, 0,0,0,5,5,0,0,0 ],
-    // queen
     [ -20,-10,-10,-5,-5,-10,-10,-20, -10,0,0,0,0,0,0,-10, -10,0,5,5,5,5,0,-10, -5,0,5,5,5,5,0,-5,
       0,0,5,5,5,5,0,-5, -10,5,5,5,5,5,0,-10, -10,0,5,0,0,0,0,-10, -20,-10,-10,-5,-5,-10,-10,-20 ],
-    // king (middlegame)
     [ -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30,
       -20,-30,-30,-40,-40,-30,-30,-20, -10,-20,-20,-20,-20,-20,-20,-10, 20,20,0,0,0,0,20,20, 20,30,10,0,0,10,30,20 ],
-    // king (endgame)
     [ -50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10,-20,-30, -30,-10,20,30,30,20,-10,-30, -30,-10,30,40,40,30,-10,-30,
       -30,-10,30,40,40,30,-10,-30, -30,-10,20,30,30,20,-10,-30, -30,-30,0,0,0,0,-30,-30, -50,-30,-30,-30,-30,-30,-30,-50 ],
 ];
@@ -118,14 +105,10 @@ fn non_pawn_material(board: &Board, color: Color) -> i32 {
         + (b & board.queens()).count() as i32 * 900
 }
 
-/// What the plausibility scorer needs to know about the game so far.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlyCtx {
-    /// Plies already played in the game (approximate game phase).
     pub ply: u32,
-    /// Last move (from, to) of each colour [white, black].
     pub last: [Option<(Square, Square)>; 2],
-    /// Square where the previous ply captured, if it was a capture.
     pub last_capture: Option<Square>,
 }
 
@@ -155,7 +138,6 @@ fn dest(m: Move, color: Color) -> Square {
     }
 }
 
-/// Badness of playing `m` in `pos` (>= 0). `child` is the position after the move.
 pub fn badness(pos: &Chess, m: Move, child: &Chess, ctx: &PlyCtx) -> f32 {
     let mover = pos.turn();
     let board = pos.board();
@@ -166,7 +148,6 @@ pub fn badness(pos: &Chess, m: Move, child: &Chess, ctx: &PlyCtx) -> f32 {
     let opp_np = non_pawn_material(board, !mover);
     let endgame = opp_np <= 1300 && non_pawn_material(board, mover) <= 1300;
 
-    // 1. Material lost on the destination square.
     let captured = match m {
         Move::EnPassant { .. } => 100,
         _ => m.capture().map(value).unwrap_or(0),
@@ -178,7 +159,6 @@ pub fn badness(pos: &Chess, m: Move, child: &Chess, ctx: &PlyCtx) -> f32 {
         bad += (-net) as f32 / 100.0;
     }
 
-    // 2. Other pieces left en prise.
     let mut hang = 0;
     let occ = cb.occupied();
     for sq in cb.by_color(mover) & !Bitboard::from_square(to) & !cb.kings() {
@@ -188,7 +168,6 @@ pub fn badness(pos: &Chess, m: Move, child: &Chess, ctx: &PlyCtx) -> f32 {
     }
     bad += hang as f32 / 100.0 * 0.7;
 
-    // 3. Missed recapture.
     if let Some(x) = ctx.last_capture {
         if to != x || !m.is_capture() {
             if board.color_at(x) == Some(!mover) && see_gain(board, x, mover) > 0 {
@@ -202,18 +181,15 @@ pub fn badness(pos: &Chess, m: Move, child: &Chess, ctx: &PlyCtx) -> f32 {
         Move::Castle { .. } => {}
         _ => {
             let from = m.from().unwrap();
-            // 4. Piece-square table change.
             if m.promotion().is_none() {
                 let delta = pst(role, mover, to, endgame) - pst(role, mover, from, endgame);
                 if delta < 0 {
                     bad += (-delta) as f32 / 100.0 * 1.5;
                 }
             }
-            // 5. King walks in the middlegame.
             if role == Role::King && !endgame && captured == 0 {
                 bad += 1.5;
             }
-            // 6. Early queen sorties with undeveloped minor pieces.
             if role == Role::Queen && opening && captured == 0 {
                 let home = match mover {
                     Color::White => Bitboard::from(Square::B1)
@@ -230,21 +206,17 @@ pub fn badness(pos: &Chess, m: Move, child: &Chess, ctx: &PlyCtx) -> f32 {
                     bad += 0.5;
                 }
             }
-            // 7. Rook moves before castling in the opening.
             if role == Role::Rook && opening && captured == 0 && pos.castles().has_color(mover) {
                 bad += 0.4;
             }
             let c = if mover == Color::White { 0 } else { 1 };
             if let Some((lf, lt)) = ctx.last[c] {
-                // 8. Moving straight back.
                 if lt == from && lf == to && captured == 0 {
                     bad += 1.0;
                 } else if opening && lt == from && captured == 0 && (board.attacks_to(from, !mover, board.occupied()).is_empty()) {
-                    // 9. Same piece twice in the opening without being chased.
                     bad += 0.35;
                 }
             }
-            // 9b. Moving an already-developed minor piece again in the opening.
             if opening && captured == 0 && matches!(role, Role::Knight | Role::Bishop) {
                 let home = match (role, mover) {
                     (Role::Knight, Color::White) => from == Square::B1 || from == Square::G1,
@@ -256,12 +228,10 @@ pub fn badness(pos: &Chess, m: Move, child: &Chess, ctx: &PlyCtx) -> f32 {
                 if !home && !chased {
                     bad += 0.45;
                 }
-                // Knights on the rim.
                 if role == Role::Knight && matches!(to.file().char(), 'a' | 'h') {
                     bad += 0.4;
                 }
             }
-            // 9c. Two single steps where one double step would do (e3 then e4).
             if opening && role == Role::Pawn && captured == 0 {
                 let (r_from, r_to) = (from.rank().to_u32(), to.rank().to_u32());
                 let slow = match mover {
@@ -272,7 +242,6 @@ pub fn badness(pos: &Chess, m: Move, child: &Chess, ctx: &PlyCtx) -> f32 {
                     bad += 0.5;
                 }
             }
-            // 10. Loosening pawn moves in the opening.
             if role == Role::Pawn && opening && captured == 0 {
                 match from.file().char() {
                     'a' | 'h' => bad += 0.3,
@@ -281,7 +250,6 @@ pub fn badness(pos: &Chess, m: Move, child: &Chess, ctx: &PlyCtx) -> f32 {
                     _ => {}
                 }
             }
-            // 11. Pawn moves in front of the castled king.
             if role == Role::Pawn && !endgame {
                 if let Some(k) = board.king_of(mover) {
                     let kf = k.file().to_u32() as i32;
@@ -297,8 +265,6 @@ pub fn badness(pos: &Chess, m: Move, child: &Chess, ctx: &PlyCtx) -> f32 {
     bad
 }
 
-/// Plausibility score 0..100 from total badness over a game. Plies beyond `base` (the shortest
-/// known length) count as wasted tempi.
 pub fn score_from_badness(total: f32, plies: u32, base: u32) -> f32 {
     if plies == 0 {
         return 100.0;
@@ -308,7 +274,6 @@ pub fn score_from_badness(total: f32, plies: u32, base: u32) -> f32 {
     (100.0 * (-mean * 0.7).exp()).clamp(0.0, 100.0)
 }
 
-/// Total badness of a whole game.
 pub fn game_badness(start: &Chess, moves: &[Move], start_ply: u32) -> f32 {
     let mut pos = start.clone();
     let mut ctx = PlyCtx { ply: start_ply, ..Default::default() };

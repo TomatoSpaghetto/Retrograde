@@ -1,11 +1,3 @@
-//! Admissible lower bound on the plies needed to reach the target.
-//!
-//! For each colour we solve an assignment problem: every target piece must be "the same physical
-//! piece" as one of the current pieces of that colour. Costs are move counts on a board that only
-//! contains the permanent obstacles (pieces that provably never move). Promotions, castling
-//! (king + rook in one move), lost castling rights and required captures are accounted for.
-//! The two per-colour move counts are combined into a ply count using side-to-move parity.
-
 use shakmaty::{Bitboard, Board, Castles, CastlingSide, Chess, Color, Piece, Position, Role, Square};
 
 use crate::hungarian::{self, BIG, MAXN};
@@ -29,9 +21,7 @@ enum Variant {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Need {
-    /// Moves needed to bring this side's pieces to their target squares.
     pub assign: u32,
-    /// Captures this side still has to make.
     pub cap: u32,
 }
 
@@ -46,12 +36,10 @@ impl Need {
 pub struct Eval {
     pub w: Need,
     pub b: Need,
-    /// Lower bound on plies (PINF = impossible).
     pub plies: u32,
 }
 
 impl Eval {
-    /// A finer-grained (not admissible) measure of remaining work, used to rank beam nodes.
     #[inline]
     pub fn work(&self) -> u32 {
         self.w.assign + self.b.assign + self.w.cap + self.b.cap
@@ -113,7 +101,6 @@ impl Heur {
         }
     }
 
-    /// Minimal plies given per-side move needs and side to move.
     #[inline]
     pub fn plies(&self, w: u32, b: u32, turn: Color) -> u32 {
         plies_for(w, b, turn, self.tgt_turn)
@@ -173,7 +160,6 @@ impl Heur {
         v
     }
 
-    /// Uncached assignment cost for one colour (INF = impossible).
     pub fn compute_assign(&self, b: &Board, castles: &Castles, color: Color) -> u8 {
         let c = ci(color);
         let n = b.by_color(color).count();
@@ -188,7 +174,7 @@ impl Heur {
                 let rs = rook_home(color, side);
                 let want = tc.contains(rs);
                 if want && !has {
-                    return INF; // castling rights can't be regained
+                    return INF;
                 }
                 if has && !want {
                     lost.add(rs);
@@ -204,12 +190,10 @@ impl Heur {
         }
     }
 
-    /// Target columns of a colour.
     pub fn cols(&self, color: Color) -> &[Col] {
         &self.cols[ci(color)]
     }
 
-    /// Cost of moving one piece to one target column (castling rights `ct` = (kingside, queenside)).
     pub fn piece_cost(&self, color: Color, role: Role, from: Square, col: Col, ct: (bool, bool)) -> u8 {
         self.cost(color, role, from, col, ct, Variant::Normal)
     }
@@ -280,7 +264,6 @@ impl Heur {
                         }
                     }
                     Variant::KingMoves if from == to => {
-                        // Out and back again: at least 2 king moves.
                         let mut best = INF;
                         for n in shakmaty::attacks::king_attacks(from) & !t.fixed {
                             best = best.min(1 + t.dist(4, n, to));
@@ -305,7 +288,6 @@ impl Heur {
                                 return 2;
                             }
                         }
-                        // Castling carries the rook along for free.
                         if ct.0
                             && from == rook_home(color, CastlingSide::KingSide)
                             && to == CastlingSide::KingSide.rook_to(color)
@@ -367,8 +349,6 @@ impl Heur {
     }
 }
 
-/// Minimal plies so that White gets >= w moves and Black >= b moves, starting with `turn`,
-/// ending with `target_turn` to move (None = either).
 pub fn plies_for(w: u32, b: u32, turn: Color, target_turn: Option<Color>) -> u32 {
     let (first, second) = if turn == Color::White { (w, b) } else { (b, w) };
     let even = 2 * first.max(second);

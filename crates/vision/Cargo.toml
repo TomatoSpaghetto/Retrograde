@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2021"
 description = "Reads chess positions from screenshots and photos"
 
-# Standalone workspace so this crate builds and tests on its own.
 [workspace]
 
 [dependencies]
@@ -22,7 +21,6 @@ codegen-units = 1
 [profile.test]
 opt-level = 3
 
-# Examples (eval/extract tools) run in release; keep dev-deps optimised there too.
 [profile.dev.package."*"]
 opt-level = 3
 

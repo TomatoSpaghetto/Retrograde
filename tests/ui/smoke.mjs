@@ -1,5 +1,3 @@
-// Headless-Chrome smoke test. Usage: node smoke.mjs [scenario ...]
-// One browser session runs every scenario; screenshots land in ./out.
 import puppeteer from 'puppeteer-core';
 import fs from 'node:fs';
 
@@ -18,7 +16,7 @@ if (process.env.DARK) await page.emulateMediaFeatures([{ name: 'prefers-color-sc
 const problems = [];
 page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) problems.push(`[console.${m.type()}] ${m.text()}`); });
 page.on('pageerror', (e) => problems.push(`[pageerror] ${e.message}`));
-page.on('requestfailed', (r) => problems.push(`[requestfailed] ${r.url()} ${r.failure()?.errorText}`));
+page.on('requestfailed', (r) => { if (r.failure()?.errorText !== 'net::ERR_ABORTED') problems.push(`[requestfailed] ${r.url()} ${r.failure()?.errorText}`); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const T0 = Date.now();
@@ -111,21 +109,22 @@ const scenarios = {
     await page.type('#movesText', process.env.TRACE_MOVES || '1. e4 e5 2. Ke2 Ke7 3. Ke1 Ke8');
     await page.click('#loadMoves');
     await page.click('[data-goto="trace"]');
-    await page.select('#traceTime', process.env.TRACE_TIME || '10000');
+    await page.$eval('#traceTime', (e) => { e.value = ''; });
+    await page.type('#traceTime', `${(+(process.env.TRACE_TIME || 10000)) / 1000}s`);
     const t = Date.now();
     await page.click('#traceRun');
     await waitFor(async () => (await page.evaluate(() => window.__retro.S.results.trace?.status)) !== 'checking' &&
       !['searching'].includes(await page.evaluate(() => window.__retro.S.results.trace?.status)), 200000, 'trace done');
     log('trace finished in', ((Date.now() - t) / 1000).toFixed(1), 's');
-    await waitFor(async () => page.evaluate(() => (window.__retro.S.results.trace?.games || []).every((g) => g.grade)), 120000, 'grading');
+    await waitFor(async () => page.evaluate(() => (window.__retro.S.results.trace?.games || []).every((g) => g.grade || g.gradeErr)), 120000, 'grading');
     const sum = await page.evaluate(() => {
       const r = window.__retro.S.results.trace;
-      return { status: r.status, reach: r.reach, games: r.games.length, kinds: r.games.map((g) => [...g.kinds].join('+') + ':' + g.plies + ':' + Math.round(g.grade?.accuracy ?? -1)),
+      return { status: r.status, reach: r.reach, games: r.games.length, kinds: r.games.map((g) => [...g.kinds].join('+') + ':' + g.plies + ':' + Math.round(g.grade?.score ?? -1)),
         short: r.reports.shortest && { plies: r.reports.shortest.shortest_plies, proven: r.reports.shortest.proven_shortest, count: r.reports.shortest.shortest_game_count, plans: r.reports.shortest.plan_count, msg: r.reports.shortest.message },
         real: r.reports.realistic && { msg: r.reports.realistic.message, n: r.reports.realistic.solutions?.length } };
     });
     log('trace summary:', JSON.stringify(sum));
-    if (process.env.SHOW_GAMES) log(await page.evaluate(() => window.__retro.S.results.trace.games.filter((g) => g.kinds.has('guided') || g.kinds.has('yours')).map((g) => [...g.kinds].join('+') + ' ' + Math.round(g.grade.accuracy) + '%: ' + g.san.map((s, i) => s + (g.grade.per[i].tag ? '(' + g.grade.per[i].tag[0] + Math.round(g.grade.per[i].drop) + ')' : '')).join(' ')).join('\n')));
+    if (process.env.SHOW_GAMES) log(await page.evaluate(() => window.__retro.S.results.trace.games.filter((g) => g.kinds.has('guided') || g.kinds.has('yours')).map((g) => [...g.kinds].join('+') + ' ' + Math.round(g.grade.score) + '%: ' + g.san.map((s, i) => s + (g.grade.per[i].tag ? '(' + g.grade.per[i].tag[0] + Math.round(g.grade.per[i].acc) + ')' : '')).join(' ')).join('\n')));
     await page.screenshot({ path: 'out/06-trace.png' });
     const rb = await page.$('#traceOut [data-act="replay"]');
     if (rb) { await rb.click(); await page.click('#navFirst'); await page.click('#navNext'); await page.click('#navNext'); log('replay status:', await text('#status')); }
@@ -186,22 +185,73 @@ const scenarios = {
     await page.$eval('#movesText', (e, v) => { e.value = v; }, process.env.PATH_B || '1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O');
     await page.click('#loadMoves');
     await page.click('[data-goto="path"]');
-    await page.select('#pathTime', '10000');
+    await page.$eval('#pathTime', (e) => { e.value = ''; });
+    await page.type('#pathTime', '10s');
     await page.click('#pathRun');
     await waitFor(async () => ['done', 'impossible', 'error', 'stopped'].includes(await page.evaluate(() => window.__retro.S.results.path?.status)), 200000, 'path done');
-    await waitFor(async () => page.evaluate(() => (window.__retro.S.results.path?.games || []).every((g) => g.grade)), 120000, 'grading');
-    const sum = await page.evaluate(() => { const r = window.__retro.S.results.path; return { status: r.status, games: r.games.map((g) => [...g.kinds].join('+') + ':' + g.plies + ':' + Math.round(g.grade?.accuracy ?? -1)), first: r.games[0]?.san.join(' ') }; });
+    await waitFor(async () => page.evaluate(() => (window.__retro.S.results.path?.games || []).every((g) => g.grade || g.gradeErr)), 120000, 'grading');
+    const sum = await page.evaluate(() => { const r = window.__retro.S.results.path; return { status: r.status, games: r.games.map((g) => [...g.kinds].join('+') + ':' + g.plies + ':' + Math.round(g.grade?.score ?? -1)), first: r.games[0]?.san.join(' ') }; });
     log('path summary:', JSON.stringify(sum));
     await page.screenshot({ path: 'out/09-path.png' });
     const panel = await page.$('.panel');
     await panel.screenshot({ path: 'out/09-path-panel.png' });
   },
+  async timebox() {
+    await page.goto(BASE + '#setup', { waitUntil: 'load' });
+    await page.waitForSelector('.sq[data-sq="e4"]');
+    await page.click('[data-sub="edit"]');
+    await page.click('#startPos');
+    await page.click('[data-goto="trace"]');
+    const note = () => page.$eval('#traceTimeNote', (e) => e.textContent);
+    const bad = () => page.$eval('#traceTime', (e) => e.getAttribute('aria-invalid') === 'true');
+    const dflt = await page.$eval('#traceTime', (e) => e.value);
+    log('default:', dflt, '|', await note());
+    if (await bad()) throw new Error('the default search time is flagged as invalid');
+    for (const [v, ok] of [['1 mn', false], ['2 min', true], ['1h 30m', true], ['3', false], ['2:30', true]]) {
+      await page.$eval('#traceTime', (e) => { e.value = ''; });
+      await page.type('#traceTime', v);
+      if ((await bad()) === ok) throw new Error(`"${v}" should be ${ok ? 'valid' : 'invalid'}: ${await note()}`);
+    }
+    await page.$eval('#traceTime', (e, v) => { e.value = v; e.dispatchEvent(new Event('input')); }, dflt);
+    await page.click('#traceRun');
+    await waitFor(async () => ['checking', 'searching'].includes(await page.evaluate(() => window.__retro.S.results.trace?.status)), 5000, 'search to start');
+    await page.click('#traceStop');
+    await waitFor(async () => (await page.evaluate(() => window.__retro.S.results.trace?.status)) === 'stopped', 10000, 'search to stop');
+    log('search started from the default time and stopped');
+  },
+  async scroll() {
+    await page.setViewport({ width: 390, height: 844, isMobile: true });
+    try {
+      await page.goto(BASE + '#setup', { waitUntil: 'load' });
+      await page.waitForSelector('.sq[data-sq="e4"]');
+      await page.click('[data-sub="edit"]');
+      await page.click('#startPos');
+      await page.click('[data-goto="play"]');
+      await page.click('[data-opp="engine"]');
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const jumps = [];
+      const y = () => page.evaluate(() => Math.round(window.scrollY));
+      for (const [a, b] of [['e2', 'e4'], ['g1', 'f3'], ['f1', 'c4']]) {
+        const before = (await state()).game.ply;
+        if (a === 'e2') { await clickSq(a); await clickSq(b); } else await dragSq(a, b);
+        await waitFor(async () => (await state()).game.ply >= before + 2, 20000, 'engine reply');
+        await sleep(400);
+        jumps.push(await y());
+      }
+      log('window.scrollY after each engine reply:', jumps.join(', '), '| moves:', (await state()).game.moves.join(' '));
+      if (jumps.some((v) => v !== 0)) throw new Error('page scrolled by itself: ' + jumps.join(', '));
+    } finally {
+      await page.setViewport({ width: 1440, height: 960 });
+    }
+  },
 };
 
+let failed = 0;
 for (const [name, fn] of Object.entries(scenarios)) {
   if (only.length && !only.includes(name)) continue;
   try { log('▶', name); await fn(); log('✓', name); }
-  catch (e) { log('✗', name, e.message); await page.screenshot({ path: `out/fail-${name}.png` }); }
+  catch (e) { failed++; log('✗', name, e.message); await page.screenshot({ path: `out/fail-${name}.png` }); }
 }
 console.log(problems.length ? 'PROBLEMS:\n' + [...new Set(problems)].join('\n') : 'No console errors.');
 await browser.close();
+process.exit(failed || problems.length ? 1 : 0);

@@ -1,6 +1,3 @@
-//! Extract per-square features + labels from a generated suite for training.
-//! usage: extract <suite_dir> <out.bin> [--empty-frac 0.25] [--jitter 0.04] [--seed 1] [--max N]
-//! Output: b"CVF1", u32 n, u32 dim, u8 labels[n], u16 image[n], f32 x[n*dim]
 mod common;
 use common::*;
 use std::io::Write;

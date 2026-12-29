@@ -1,4 +1,3 @@
-// Interactive chess board (DOM). Modes: 'view', 'play' (legal moves only), 'edit' (set up pieces).
 import { PIECES } from './pieces.js';
 
 const FILES = 'abcdefgh';
@@ -36,6 +35,7 @@ export function mapToPlacement(map) {
 }
 
 const NS = 'http://www.w3.org/2000/svg';
+const MARKS = ['uncertain', 'wild', 'hint', 'right', 'wrong'];
 
 export class Board {
   constructor(root, opts = {}) {
@@ -43,17 +43,18 @@ export class Board {
     this.orientation = opts.orientation || 'white';
     this.mode = 'view';
     this.map = new Map();
-    this.els = new Map(); // sq -> element
-    this.movable = null; // {color:'w'|'b'|'both', dests: Map(from -> [{to,u,p}]), onMove}
+    this.els = new Map();
+    this.movable = null;
     this.selected = null;
     this.lastMove = null;
     this.check = null;
-    this.marks = {}; // sq -> class name
+    this.marks = {};
     this.arrows = [];
-    this.editTool = null; // null = hand, 'x' = eraser, or a FEN piece letter
+    this.badges = [];
+    this.editTool = null;
     this.onEdit = null;
-    this.onSquareClick = null; // optional hook in view mode
-    this.onSquareTap = null; // edit mode: a tap (no drag) with the hand tool
+    this.onSquareClick = null;
+    this.onSquareTap = null;
     this.build();
   }
 
@@ -82,7 +83,6 @@ export class Board {
     this.root.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
-  // Screen position (x,y 0..7 from top-left) of a square for the current orientation.
   xy(sq) {
     const [f, r] = sqFR(sq);
     return this.orientation === 'white' ? [f, 7 - r] : [7 - f, r];
@@ -142,7 +142,6 @@ export class Board {
     return el;
   }
 
-  /** Sets pieces from a FEN (or placement) with movement animation where pieces can be matched. */
   setFen(fen, { lastMove = null, check = null, animate = true } = {}) {
     this.setMap(placementToMap(fen), { animate });
     this.lastMove = lastMove;
@@ -193,6 +192,7 @@ export class Board {
 
   setMarks(marks) { this.marks = marks || {}; this.paintSquares(); }
   setArrows(arrows) { this.arrows = arrows || []; this.drawArrows(); }
+  setBadges(badges) { this.badges = badges || []; this.drawArrows(); }
 
   paintSquares() {
     const dests = new Set();
@@ -209,8 +209,7 @@ export class Board {
       el.classList.toggle('sel', this.selected === sq);
       el.classList.toggle('dest', dests.has(sq) && !caps.has(sq));
       el.classList.toggle('cap', caps.has(sq));
-      el.classList.toggle('uncertain', this.marks[sq] === 'uncertain');
-      el.classList.toggle('wild', this.marks[sq] === 'wild');
+      for (const m of MARKS) el.classList.toggle(m, this.marks[sq] === m);
     }
   }
 
@@ -237,9 +236,25 @@ export class Board {
       if (a.opacity) poly.style.opacity = a.opacity;
       this.svg.appendChild(poly);
     }
+    for (const b of this.badges) {
+      const [x, y] = this.xy(b.sq);
+      const g = document.createElementNS(NS, 'g');
+      g.setAttribute('class', 'badge ' + (b.cls || ''));
+      const c = document.createElementNS(NS, 'circle');
+      c.setAttribute('cx', (x + 0.84).toFixed(3));
+      c.setAttribute('cy', (y + 0.16).toFixed(3));
+      c.setAttribute('r', '0.19');
+      const t = document.createElementNS(NS, 'text');
+      t.setAttribute('x', (x + 0.84).toFixed(3));
+      t.setAttribute('y', (y + 0.165).toFixed(3));
+      t.setAttribute('text-anchor', 'middle');
+      t.setAttribute('dominant-baseline', 'central');
+      t.textContent = b.text;
+      g.append(c, t);
+      this.svg.appendChild(g);
+    }
   }
 
-  // ---- pointer handling --------------------------------------------------
   down(e) {
     if (e.button === 1) return;
     const sq = this.sqFromEvent(e);
@@ -298,7 +313,6 @@ export class Board {
   }
   hidePromo() { this.promo.hidden = true; this.promo.innerHTML = ''; }
 
-  /** Drag the piece on `sq` (or a ghost of `piece` from outside). done(targetSq|null, moved) */
   startDrag(e, sq, done, piece = null) {
     const rect = this.root.getBoundingClientRect();
     const size = rect.width / 8;
@@ -346,7 +360,6 @@ export class Board {
       return;
     }
     if (this.editTool && this.editTool !== 'x') {
-      // Tap with a piece selected: place it, or remove it if that exact piece is already there.
       if (p === this.editTool) this.map.delete(sq);
       else this.map.set(sq, this.editTool);
       commit();
@@ -361,7 +374,6 @@ export class Board {
     });
   }
 
-  /** Drag a new piece in from a palette. */
   dragIn(e, piece) {
     this.startDrag(e, null, (target) => {
       if (!target) return;
@@ -372,7 +384,6 @@ export class Board {
   }
 }
 
-/** Small static SVG board for previews. */
 export function miniBoard(fen, { orientation = 'white', marks = {}, size = 160 } = {}) {
   const map = placementToMap(fen);
   let s = `<svg viewBox="0 0 8 8" width="${size}" height="${size}" class="mini" role="img" aria-label="Board preview">`;

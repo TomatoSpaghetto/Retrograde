@@ -1,41 +1,26 @@
-// Grades whole games with Stockfish: per-move accuracy (lichess formula), per-side accuracy,
-// and blunder / mistake / inaccuracy counts. Evaluations are cached by position, so games
-// that share moves (transpositions, common openings) cost far less to grade.
-import { Engine, winPct, moveAccuracy } from './engine.js';
+import { Engine } from './engine.js';
+import { EvalCache } from './evals.js';
+import { winPercent, moveAccuracy, toWhite, negateScore, judgement, gameAccuracy } from './accuracy.js';
 
-const key = (fen) => fen.split(' ').slice(0, 4).join(' ');
+const sideOf = (fen) => (fen.split(' ')[1] === 'b' ? 'b' : 'w');
 
 export class Grader {
-  constructor() {
-    this.engine = new Engine('grader');
-    this.cache = new Map();
-    this.nodes = 40000;
+  constructor(cache = new EvalCache(), profile = undefined) {
+    this.engine = new Engine('grader', profile);
+    this.cache = cache;
     this.generation = 0;
     this.chain = Promise.resolve();
   }
 
   cancelAll() { this.generation++; this.engine.stop(); }
 
-  async evalFen(fen, gen) {
-    const k = key(fen) + '|' + this.nodes;
-    if (this.cache.has(k)) return this.cache.get(k);
-    if (gen !== this.generation) throw new Error('cancelled');
-    const ev = await this.engine.evaluate(fen, this.nodes);
-    this.cache.set(k, ev);
-    return ev;
-  }
-
-  /**
-   * Grades one game. positions = [startFen, fenAfterMove1, ...]. Calls onStep(done, total).
-   * Queued so only one game is graded at a time; cancelAll() drops queued work.
-   */
   grade(positions, onStep) {
     const gen = this.generation;
     const run = async () => {
-      if (gen !== this.generation) throw new Error('cancelled');
       const evals = [];
       for (let i = 0; i < positions.length; i++) {
-        evals.push(await this.evalFen(positions[i], gen));
+        if (gen !== this.generation) throw new Error('cancelled');
+        evals.push(await this.cache.get(this.engine, positions[i]));
         onStep?.(i + 1, positions.length);
       }
       return summarize(positions, evals);
@@ -47,31 +32,34 @@ export class Grader {
 }
 
 export function summarize(positions, evals) {
+  const white = evals.map((e, i) => toWhite(e, sideOf(positions[i])));
+  const whiteWin = white.map(winPercent);
   const per = [];
-  const side = { w: [], b: [] };
-  let blunders = 0, mistakes = 0, inaccuracies = 0;
+  const sides = {};
+  for (const c of ['w', 'b']) sides[c] = { accuracy: null, moves: 0, blunders: 0, mistakes: 0, inaccuracies: 0 };
   for (let i = 0; i + 1 < positions.length; i++) {
-    const mover = positions[i].split(' ')[1] === 'b' ? 'b' : 'w';
-    const wb = winPct(evals[i]), wa = winPct(evals[i + 1]);
-    const before = mover === 'w' ? wb : 100 - wb;
-    const after = mover === 'w' ? wa : 100 - wa;
-    const drop = Math.max(0, before - after);
-    const acc = moveAccuracy(before, after);
-    let tag = null;
-    if (drop >= 30) { tag = 'blunder'; blunders++; }
-    else if (drop >= 20) { tag = 'mistake'; mistakes++; }
-    else if (drop >= 10) { tag = 'inaccuracy'; inaccuracies++; }
-    per.push({ acc, drop, tag, mover });
-    side[mover].push(acc);
+    const mover = sideOf(positions[i]);
+    const before = evals[i], after = negateScore(evals[i + 1]);
+    const acc = moveAccuracy(winPercent(before), winPercent(after));
+    const tag = judgement(before, after);
+    const s = sides[mover];
+    s.moves++;
+    if (tag) s[tag === 'inaccuracy' ? 'inaccuracies' : tag + 's']++;
+    per.push({ mover, acc, tag });
   }
-  const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
-  const all = per.map((p) => p.acc);
+  const ga = gameAccuracy(whiteWin, sideOf(positions[0]));
+  sides.w.accuracy = ga.w;
+  sides.b.accuracy = ga.b;
+  const both = [ga.w, ga.b].filter((x) => x != null);
   return {
-    accuracy: mean(all),
-    white: mean(side.w),
-    black: mean(side.b),
-    blunders, mistakes, inaccuracies,
+    score: both.length ? both.reduce((a, b) => a + b, 0) / both.length : null,
+    white: ga.w,
+    black: ga.b,
+    sides,
+    blunders: sides.w.blunders + sides.b.blunders,
+    mistakes: sides.w.mistakes + sides.b.mistakes,
+    inaccuracies: sides.w.inaccuracies + sides.b.inaccuracies,
     per,
-    evals,
+    evals: white,
   };
 }

@@ -1,9 +1,3 @@
-//! Evaluate detection + reading on a generated suite.
-//! usage: eval <suite_dir> [--gt-quad] [--gt-orient] [--max N] [--learn] [--verbose] [--photo]
-//!   --gt-quad    skip detection, use the ground-truth outline (classifier-only numbers)
-//!   --gt-orient  force the ground-truth orientation
-//!   --learn      per piece set: learn from the first image (ground truth), then read the rest
-//!                with and without the learned data
 mod common;
 use common::*;
 use std::collections::BTreeMap;

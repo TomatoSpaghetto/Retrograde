@@ -1,4 +1,3 @@
-//! Solve one FEN from the command line: cargo run --profile quick --example one -- "<fen>" [ms] [start fen]
 use retro::{solve, MatchOptions, Mode, SolveRequest};
 fn main() {
     let a: Vec<String> = std::env::args().collect();

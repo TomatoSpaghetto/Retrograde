@@ -1,11 +1,3 @@
-//! Tiny MLP classifier for square contents. Weights are trained offline (tools/train.py) and
-//! embedded with include_bytes!. Format (little endian):
-//!   b"CVM2", u32 in_dim, u32 n_layers,
-//!   per layer: u32 out_dim, u8 kind (0 = f32 weights, 1 = int8 weights with per-row f32 scale)
-//!   f32 mean[in_dim], f32 std[in_dim]
-//!   per layer: [f32 scale[out]] + weights[out*in] (f32 or i8) + f32 bias[out]
-//! Hidden layers use ReLU; the output is softmaxed.
-
 use std::sync::OnceLock;
 
 pub const LABELS: [Option<char>; 13] = [
@@ -128,7 +120,6 @@ impl Model {
         f.iter().zip(self.mean.iter().zip(&self.inv_std)).map(|(v, (m, s))| (v - m) * s).collect()
     }
 
-    /// Returns (class probabilities, first hidden layer activations).
     pub fn predict(&self, f: &[f32]) -> (Vec<f32>, Vec<f32>) {
         let mut x = self.standardize(f);
         let mut hidden1 = Vec::new();

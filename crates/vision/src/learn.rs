@@ -1,7 +1,3 @@
-//! Learning from corrections: per-label prototypes of the classifier's hidden-layer embedding,
-//! kept separately for screenshots and photos. Serialized compactly (int8 + scale, base64) so a
-//! full store stays well under ~40 KB of JSON.
-
 use crate::model::{label_index, model, LABELS, NCLASS};
 use crate::read::extract;
 use crate::{Learned, Quad, RgbaImage, Source};
@@ -13,11 +9,8 @@ const MERGE_SIM: f32 = 0.97;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct ProtoJson {
-    /// "screenshot" | "photo"
     src: String,
-    /// FEN letter or "." for empty
     label: String,
-    /// base64 of int8 values
     v: String,
     s: f32,
     n: u32,
@@ -178,7 +171,6 @@ impl ProtoStore {
         }
     }
 
-    /// Blend prototype evidence into classifier probabilities.
     pub fn blend(&self, src: Source, hidden: &[Vec<f32>], probs: &mut [Vec<f32>]) {
         let mine: Vec<&Proto> = self.protos.iter().filter(|p| p.src == src && p.v.len() == self.dim).collect();
         let labels_present: Vec<bool> = (0..NCLASS).map(|l| mine.iter().any(|p| p.label == l)).collect();
@@ -222,7 +214,6 @@ impl ProtoStore {
     }
 }
 
-/// Map a FEN placement to image-oriented labels.
 pub(crate) fn placement_labels(placement: &str, wab: bool) -> Option<Vec<usize>> {
     let field = placement.split_whitespace().next()?;
     let ranks: Vec<&str> = field.split('/').collect();
@@ -231,7 +222,7 @@ pub(crate) fn placement_labels(placement: &str, wab: bool) -> Option<Vec<usize>>
     }
     let mut out = vec![0usize; 64];
     for (ri, row) in ranks.iter().enumerate() {
-        let rank = 8 - ri; // 8..1
+        let rank = 8 - ri;
         let mut file = 0usize;
         for ch in row.chars() {
             if let Some(d) = ch.to_digit(10) {
@@ -270,7 +261,6 @@ pub(crate) fn learn(
     let hidden: Vec<Vec<f32>> = sq.feats.iter().map(|f| m.predict(f).1).collect();
     let dim = hidden.first().map(|h| h.len()).unwrap_or(0);
     let mut store = prev.as_ref().and_then(ProtoStore::from_learned).filter(|s| s.dim == dim).unwrap_or_else(|| ProtoStore::empty(dim));
-    // occupied squares: all; empties: up to 4 light + 4 dark
     let mut empties = [0usize; 2];
     for i in 0..64 {
         let l = labels[i];

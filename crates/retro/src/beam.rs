@@ -1,6 +1,3 @@
-//! Beam search: finds valid (not necessarily shortest) games when the optimal search is too slow,
-//! and natural-looking games in realistic mode (each ply costs 1 + λ·badness).
-
 use std::collections::{HashMap, HashSet};
 
 use shakmaty::{Chess, Move, Position};
@@ -16,7 +13,6 @@ pub(crate) struct BeamParams {
     pub w_h: f32,
     pub jitter: f32,
     pub seed: u64,
-    /// Keep searching this many plies after the first game is found (to collect alternatives).
     pub extra_depth: u32,
 }
 
@@ -24,7 +20,7 @@ struct BNode {
     pos: Chess,
     g: f32,
     ctx: PlyCtx,
-    idx: u32, // index into the level's path record
+    idx: u32,
 }
 
 struct Rng(u64);
@@ -38,7 +34,6 @@ impl Rng {
 }
 
 impl<'p> Engine<'p> {
-    /// One beam run. Returns the number of new plans found.
     pub(crate) fn beam(&mut self, p: &BeamParams, taboo: &HashMap<u64, f32>) -> usize {
         let mut rng = Rng(p.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut levels: Vec<Vec<(u32, Move)>> = Vec::new();
@@ -116,7 +111,6 @@ impl<'p> Engine<'p> {
                     }
                 }
             }
-            // Record games found at this depth.
             for &(ni, m) in &goals {
                 let mut moves = vec![m];
                 let mut i = cur[ni as usize].idx;
@@ -157,7 +151,6 @@ impl<'p> Engine<'p> {
         added
     }
 
-    /// Shortens a game by optimally re-solving windows of it and splicing in shorter segments.
     pub(crate) fn shorten(&mut self, mut game: Vec<Move>) -> Vec<Move> {
         let mut improved = true;
         while improved && !self.aborted() {
@@ -199,7 +192,6 @@ impl<'p> Engine<'p> {
         game
     }
 
-    /// Shortest-mode fallback for positions too deep for the optimal search.
     pub(crate) fn long_search(&mut self, lb: u32, _lambda: f32) {
         let max_depth = (lb + 80).min(self.max_plies).max(lb);
         let mut width = 300;
@@ -217,7 +209,6 @@ impl<'p> Engine<'p> {
             };
             let before = self.found.len();
             self.beam(&p, &taboo);
-            // Squeeze wasted moves out of what the beam found.
             let mut k = before;
             while k < self.found.len() && !self.aborted() {
                 let g = self.found[k].moves.clone();
@@ -235,8 +226,6 @@ impl<'p> Engine<'p> {
         }
     }
 
-    /// Realistic mode: several beam runs with plausibility costs and a taboo on moves already used,
-    /// so the candidates differ in plan.
     pub(crate) fn realistic_search(&mut self, base: u32) {
         let max_depth = (base + 16).min(self.max_plies).max(base);
         let mut taboo: HashMap<u64, f32> = HashMap::new();
@@ -257,7 +246,6 @@ impl<'p> Engine<'p> {
             };
             let before = self.found.len();
             let n = self.beam(&p, &taboo);
-            // Penalise the moves of what we found so the next run looks for other plans.
             for f in &self.found[before..] {
                 let mut turn = self.start.turn();
                 for &m in &f.moves {

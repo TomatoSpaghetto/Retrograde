@@ -1,6 +1,3 @@
-//! Search driver: optimal IDA* with a transposition table, exact counting of every shortest game
-//! and of distinct plans, and the hand-off to beam search for long or realistic games.
-
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -25,7 +22,6 @@ fn debug_enabled() -> bool {
 
 pub(crate) struct Found {
     pub moves: Vec<Move>,
-    /// Total plausibility badness (see plaus.rs).
     pub bad: f32,
     pub method: &'static str,
 }
@@ -55,15 +51,42 @@ pub(crate) struct Engine<'p> {
     pub max_plies: u32,
     pub(crate) first: Option<Vec<Move>>,
     collect_all: bool,
-    /// Non-zero: randomise move ordering (for finding different plans on restarts).
     rand: u64,
-    /// Shortest known length (for counting wasted tempi in plausibility scores).
     pub base: u32,
     pub evals: u64,
-    /// Move keys used by games found so far (to steer restarts toward new plans).
     used: std::collections::HashSet<u64>,
-    /// Stop (as if timed out) after this many nodes.
     pub node_limit: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Graph {
+    pub index: HashMap<u64, usize>,
+    pub fens: Vec<String>,
+    pub edges: Vec<(usize, usize, Move)>,
+    pub goals: Vec<usize>,
+    edge_set: std::collections::HashSet<(usize, usize)>,
+}
+
+impl Graph {
+    pub fn node(&mut self, pos: &Chess, h: u64) -> usize {
+        if let Some(&i) = self.index.get(&h) {
+            return i;
+        }
+        let i = self.fens.len();
+        self.fens.push(util::fen(pos));
+        self.index.insert(h, i);
+        i
+    }
+    pub fn edge(&mut self, from: usize, to: usize, m: Move) {
+        if self.edge_set.insert((from, to)) {
+            self.edges.push((from, to, m));
+        }
+    }
+    pub fn goal(&mut self, i: usize) {
+        if !self.goals.contains(&i) {
+            self.goals.push(i);
+        }
+    }
 }
 
 const TT_BITS: u32 = 21;
@@ -163,7 +186,6 @@ impl<'p> Engine<'p> {
         }
     }
 
-    /// Counts a node; returns true when the search must stop.
     #[inline]
     pub fn tick(&mut self) -> bool {
         self.nodes += 1;
@@ -194,7 +216,6 @@ impl<'p> Engine<'p> {
         self.hard_deadline.saturating_duration_since(Instant::now()).as_millis() as u64
     }
 
-    /// Verifies and records a game. Returns true if it was a new plan (or a better order of one).
     pub fn add_solution(&mut self, moves: &[Move], method: &'static str) -> bool {
         let Some(end) = util::verify(&self.start, moves, &self.tgt) else {
             return false;
@@ -240,7 +261,6 @@ impl<'p> Engine<'p> {
         }
     }
 
-    /// Legal moves that don't touch permanent obstacles.
     #[inline]
     pub fn moves(&self, pos: &Chess) -> shakmaty::MoveList {
         let fixed = self.heur.tables.fixed;
@@ -254,7 +274,6 @@ impl<'p> Engine<'p> {
         ml
     }
 
-    /// Children that can still reach the target within `r - 1` plies, best first.
     fn children(&mut self, pos: &Chess, r: u32) -> Vec<(u32, Move, Chess)> {
         let ml = self.moves(pos);
         let mut kids = Vec::with_capacity(ml.len());
@@ -351,7 +370,63 @@ impl<'p> Engine<'p> {
         }
     }
 
-    // ---------- Counting every shortest game ----------
+    pub(crate) fn graph_dfs(&mut self, pos: &Chess, r: u32, memo: &mut HashMap<u64, bool>, g: &mut Graph, cap: usize) -> Option<bool> {
+        if self.tick() {
+            return None;
+        }
+        let here = self.tgt.matches(pos);
+        if r == 0 {
+            return Some(here);
+        }
+        if here {
+            return Some(false);
+        }
+        let h = Self::hash(pos);
+        let key = self.tt_key(h, r);
+        let slot = (key.rotate_left(21) as usize) & self.tt_mask;
+        if self.tt[slot] == key {
+            return Some(false);
+        }
+        if let Some(&v) = memo.get(&key) {
+            return Some(v);
+        }
+        let mut live: Vec<(Move, Chess)> = Vec::new();
+        let mut stopped = false;
+        for (_, m, c) in self.children(pos, r) {
+            match self.graph_dfs(&c, r - 1, memo, g, cap) {
+                Some(true) => live.push((m, c)),
+                Some(false) => {}
+                None => {
+                    stopped = true;
+                    break;
+                }
+            }
+        }
+        let alive = !live.is_empty();
+        if alive {
+            let from = g.node(pos, h);
+            for (m, c) in live {
+                let to = g.node(&c, Self::hash(&c));
+                if r == 1 {
+                    g.goal(to);
+                }
+                g.edge(from, to, m);
+            }
+        }
+        if stopped {
+            return None;
+        }
+        if alive {
+            memo.insert(key, true);
+            if g.fens.len() > cap {
+                self.timed_out = true;
+                return None;
+            }
+        } else {
+            self.tt[slot] = key;
+        }
+        Some(alive)
+    }
 
     fn count(&mut self, pos: &Chess, r: u32, memo: &mut HashMap<u64, u64>, cap: usize) -> Option<u64> {
         if self.tick() {
@@ -373,7 +448,7 @@ impl<'p> Engine<'p> {
             total = total.saturating_add(self.count(&c, r - 1, memo, cap)?);
         }
         if total == 0 {
-            self.tt[slot] = key; // dead end: remember it in the failure table, not the memo
+            self.tt[slot] = key;
             return Some(0);
         }
         if memo.len() >= cap {
@@ -383,7 +458,6 @@ impl<'p> Engine<'p> {
         Some(total)
     }
 
-    /// Sets of plan keys (commutative move-key sums) reachable from each node.
     fn plans(
         &mut self,
         pos: &Chess,
@@ -430,7 +504,6 @@ impl<'p> Engine<'p> {
         Some(rc)
     }
 
-    /// Follows one plan from the start, choosing the most natural move order.
     fn reconstruct(&mut self, plan: u64, r0: u32, memo: &HashMap<u64, Rc<Vec<u64>>>) -> Option<Vec<Move>> {
         let mut pos = self.start.clone();
         let mut ctx = PlyCtx { ply: self.start_ply, ..Default::default() };
@@ -467,13 +540,11 @@ impl<'p> Engine<'p> {
         let end = Instant::now() + Duration::from_millis(budget_ms);
         let left = |e: &Instant| e.saturating_duration_since(Instant::now()).as_millis() as u64;
         let start = self.start.clone();
-        // 0. Quickly gather a few different plans by re-solving windows of the game we have.
         if self.found.len() < self.max_solutions {
             self.phase = "collecting";
             self.set_phase_deadline((left(&end) / 4).max(30));
             self.window_variants(b as u32, self.max_solutions);
         }
-        // 1. Count every game of the optimal length.
         let mut count = None;
         if do_count {
             self.phase = "counting";
@@ -481,7 +552,6 @@ impl<'p> Engine<'p> {
             let mut memo = HashMap::new();
             count = self.count(&start, b, &mut memo, 2_000_000);
         }
-        // 2. Distinct plans.
         self.phase = "plans";
         self.set_phase_deadline((left(&end) * 2 / 3).max(50));
         let mut plan_count = None;
@@ -493,7 +563,6 @@ impl<'p> Engine<'p> {
                 plan_count = Some(root.len() as u64);
                 self.phase = "collecting";
                 self.set_phase_deadline(left(&end).max(50));
-                // Pick representatives: try many plans, keep the most natural ones.
                 let want = (self.max_solutions * 4).min(root.len()).max(1);
                 let stride = (root.len() / want).max(1);
                 let mut picked = 0;
@@ -508,9 +577,6 @@ impl<'p> Engine<'p> {
                 return (count, plan_count);
             }
         }
-        // 3. Fallback: re-solve short windows of the games found so far (each window is a small
-        //    optimal sub-problem whose alternatives splice into new full games), then randomised
-        //    restarts at the optimal length.
         self.phase = "collecting";
         self.set_phase_deadline((left(&end) * 7 / 10).max(50));
         self.window_variants(b, self.max_solutions * 3);
@@ -540,7 +606,6 @@ impl<'p> Engine<'p> {
         (count, plan_count)
     }
 
-    /// Plans DP + representatives only (used for small sub-problems).
     fn enumerate_shortest_plans_only(&mut self, b: u32) {
         let start = self.start.clone();
         let empty = Rc::new(Vec::new());
@@ -561,7 +626,6 @@ impl<'p> Engine<'p> {
         }
     }
 
-    /// Finds alternative optimal games by exhaustively re-solving windows of known games.
     fn window_variants(&mut self, b: u32, want: usize) {
         let b = b as usize;
         if b < 4 {
@@ -579,7 +643,6 @@ impl<'p> Engine<'p> {
                 if game.len() != b {
                     continue;
                 }
-                // Positions along the game.
                 let mut positions = Vec::with_capacity(b + 1);
                 let mut p = self.start.clone();
                 positions.push(p.clone());
@@ -616,7 +679,6 @@ impl<'p> Engine<'p> {
     }
 
     pub fn finish(mut self, reach: Reachability, extra: ReportExtra) -> SolveReport {
-        // Order: shortest first, then most natural.
         if let Some(s) = self.found.iter().map(|f| f.moves.len() as u32).min() {
             self.base = if extra.proven { extra.lower_bound } else { s.min(extra.lower_bound.max(s)) };
         }
@@ -675,14 +737,12 @@ impl<'p> Engine<'p> {
     }
 }
 
-/// True when the dead-end table proves there is no path of exactly `r` plies from position hash `h`.
 pub(crate) fn tt_says_dead(tt: &[u64], h: u64, r: u32) -> bool {
     let key = (h ^ splitmix(0xABCD_0000 + (r & 255) as u64)) | 1;
     let slot = (key.rotate_left(21) as usize) & (tt.len() - 1);
     tt[slot] == key
 }
 
-/// All different plans (up to `max`) of exactly `len` plies from `a` to the concrete position `b`.
 fn sub_solve(a: &Chess, b: &Chess, len: u32, budget_ms: u64, max: usize) -> Vec<Vec<Move>> {
     let Ok(tgt) = Target::parse(&util::fen(b), &crate::MatchOptions::default()) else { return vec![] };
     let an = reach::analyze(a, &tgt);
@@ -707,7 +767,6 @@ fn sub_solve(a: &Chess, b: &Chess, len: u32, budget_ms: u64, max: usize) -> Vec<
     eng.found.into_iter().map(|f| f.moves).collect()
 }
 
-/// Shortest path from `a` to the concrete position `b` if it is at most `max_len` plies.
 pub(crate) fn sub_shortest(a: &Chess, b: &Chess, max_len: u32, budget_ms: u64) -> Option<Vec<Move>> {
     let tgt = Target::parse(&util::fen(b), &crate::MatchOptions::default()).ok()?;
     let an = reach::analyze(a, &tgt);
@@ -763,21 +822,29 @@ impl ReportExtra {
             ),
             (Some(s), Mode::Shortest) if self.proven => {
                 let mut m = format!("Shortest possible: {}. ", plies_text(s));
+                let games = |c: u64| if c == 1 { "is exactly 1 game".to_string() } else { format!("are exactly {c} games") };
                 match (self.count, self.plans) {
-                    (Some(c), Some(p)) => m += &format!(
-                        "There are exactly {c} games of that length, made of {p} different plan(s) (sets of moves played in different orders)."
+                    (Some(1), _) => m += "There is exactly 1 game of that length.",
+                    (Some(c), Some(1)) => m += &format!(
+                        "There {} of that length, all the same plan (one set of moves, played in different orders).", games(c)
                     ),
-                    (Some(c), None) => m += &format!("There are exactly {c} games of that length."),
+                    (Some(c), Some(p)) => m += &format!(
+                        "There {} of that length, made of {p} different plans (sets of moves played in different orders).", games(c)
+                    ),
+                    (Some(c), None) => m += &format!("There {} of that length.", games(c)),
                     _ => m += "Too many games of that length to count in the time available.",
                 }
                 m + stop
             }
             (Some(s), Mode::Shortest) => format!(
-                "Found {n} game(s); the shortest is {} plies. Any game needs at least {} plies, but proving the true minimum took too long, so it may not be the shortest{stop}.",
-                s, self.lower_bound
+                "Found {}; the shortest is {} plies. Any game needs at least {} plies, but proving the true minimum took too long, so it may not be the shortest{stop}.",
+                if n == 1 { "1 game".to_string() } else { format!("{n} games") }, s, self.lower_bound
             ),
             (Some(_), Mode::Realistic) => {
-                let mut m = format!("Found {n} natural-looking game(s), ranked by how plausible the moves are.");
+                let mut m = format!(
+                    "Found {}, ranked by how plausible the moves are.",
+                    if n == 1 { "1 natural-looking game".to_string() } else { format!("{n} natural-looking games") }
+                );
                 if self.proven {
                     m += &format!(" The shortest possible game is {} plies.", self.lower_bound);
                 }
@@ -872,7 +939,6 @@ pub fn solve(
                     if let Some(first) = eng.first.take() {
                         eng.add_solution(&first, "exact");
                     }
-                    // Natural move orders of the shortest plans are often the most human games.
                     if !eng.cancelled {
                         let budget = eng.time_left_ms() * 35 / 100;
                         eng.enumerate_shortest(b, budget, false);

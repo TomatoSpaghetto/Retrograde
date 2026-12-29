@@ -1,10 +1,3 @@
-//! Deterministic benchmark / regression suite.
-//!
-//!   cargo run --profile quick --example bench            # everything
-//!   cargo run --profile quick --example bench -- gen     # only cases whose group contains "gen"
-//!
-//! Groups: known, gen, impossible, ab, wild, realistic, oracle, brute.
-
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -39,7 +32,6 @@ fn play_san(pos: &Chess, sans: &str) -> Chess {
     p
 }
 
-/// Semi-sensible random game: moves sampled with probability ~ exp(-k * badness).
 fn gen_game(seed: u64, plies: usize, k: f32) -> Option<Vec<Move>> {
     let mut rng = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
     let mut pos = Chess::default();
@@ -129,7 +121,6 @@ impl Tally {
 }
 
 fn verify_all(rep: &SolveReport, start: &Chess, target_fen: &str, opts: &MatchOptions) -> bool {
-    // Independent check: replay each game and compare with the target via a fresh parse.
     let tgt: Chess = Fen::from_ascii(target_fen.as_bytes())
         .ok()
         .and_then(|f| f.into_position(CastlingMode::Standard).ok())
@@ -224,10 +215,8 @@ fn main() {
         ];
         for (i, &(name, target, needle)) in cases.iter().enumerate() {
             let (start, opts) = if i == 5 {
-                // Start without castling rights; target asks for them.
                 (Some("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1".to_string()), MatchOptions::default())
             } else if i == 6 {
-                // Bishop c1 missing, b2/d2 never moved: Black needs a piece that can reach c1.
                 (None, MatchOptions::default())
             } else {
                 (None, MatchOptions::default())
@@ -237,7 +226,6 @@ fn main() {
             let secs = t0.elapsed().as_secs_f64();
             let text = format!("{} {}", reach.reasons.join(" | "), reach.notes.join(" | ")).to_lowercase();
             let ok = if i == 6 {
-                // This one is possible (a knight can capture on c1); the note must explain it.
                 reach.possible && text.contains(needle)
             } else {
                 !reach.possible && text.contains(needle)
@@ -247,7 +235,6 @@ fn main() {
     }
 
     if on("ab") {
-        // A -> B where B is reached from A by a known line.
         let a = play_san(&init, "e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1 b5 Bb3 d6 c3 O-O");
         let lines = [("ruy +6", "h3 Na5 Bc2 c5 d4 Qc7"), ("ruy +10", "h3 Nb8 d4 Nbd7 c4 c6 cxb5 axb5 Nc3 Bb7")];
         for (name, line) in lines {
@@ -260,21 +247,17 @@ fn main() {
                 && verify_all(&rep, &a, &fen(&b), &r.match_opts);
             t.check(&format!("ab/{name}"), ok, format!("N={n:<3} {}", summary(&rep, secs)));
         }
-        // Impossible A -> B: pawn would have to move backwards.
         let b = play_san(&init, "e4");
         let reach = check_reachability(Some(&fen(&a)), &fen(&b), &MatchOptions::default()).unwrap();
         t.check("ab/pawns backwards", !reach.possible, reach.reasons.join(" | "));
     }
 
     if on("wild") {
-        // Middlegame A -> "rook + pawns vs rook + pawns" with pieces anywhere.
         let a = play_san(&init, "d4 d5 c4 e6 Nc3 Nf6 Bg5 Be7 e3 O-O Nf3 Nbd7 Rc1 c6 Bd3 dxc4 Bxc4 Nd5 Bxe7 Qxe7");
-        // B: same kings/pawns as a plausible simplification, material R vs R.
         let mut b = a.clone();
         let simplify = "O-O Nxc3 Rxc3 e5 Qc2 exd4 exd4 Nf6 Re1 Qd8 Ne5 Be6 Bxe6 fxe6 Qb3 Qd5 Qxd5 Nxd5 Rb3 b6";
         b = play_san(&b, simplify);
         let bfen = fen(&b);
-        // Keep only kings, pawns and one rook each in the target; let pieces stand anywhere.
         let mut setup = Fen::from_ascii(bfen.as_bytes()).unwrap().into_setup();
         let keep_roles = |r: shakmaty::Role| matches!(r, shakmaty::Role::King | shakmaty::Role::Pawn);
         let mut rooks_kept = [0; 2];
@@ -299,7 +282,6 @@ fn main() {
         let ok = rep.status == Status::Solved && verify_all(&rep, &a, &target, &opts);
         t.check("wild/QGD -> R+P vs R+P (anywhere)", ok, format!("ref={} {}", simplify.split_whitespace().count(), summary(&rep, secs)));
 
-        // A -> B with wildcard squares: Ruy Lopez, B = A + 6 plies but queen/knight squares don't matter.
         let ra = play_san(&init, "e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1 b5 Bb3 d6 c3 O-O");
         let rb = play_san(&ra, "h3 Na5 Bc2 c5 d4 Qc7");
         let mut r = req(Some(fen(&ra)), fen(&rb), Mode::Shortest, 4000);
@@ -308,7 +290,6 @@ fn main() {
         let ok = rep.status == Status::Solved && rep.proven_shortest && rep.shortest_plies.map_or(false, |p| p <= 6);
         t.check("wild/ruy A->B, 4 any-squares", ok, format!("ref=6   {}", summary(&rep, secs)));
 
-        // Wildcard squares: after 1.e4 e5 2.Nf3, ignore what's on f3/g1 (knight may or may not have moved).
         let tpos = play_san(&init, "e4 e5 Nf3 Nc6");
         let mut r = req(None, fen(&tpos), Mode::Shortest, 3000);
         r.match_opts = MatchOptions { any_squares: vec!["f3".into(), "g1".into(), "c6".into(), "b8".into()], ..Default::default() };
@@ -316,7 +297,6 @@ fn main() {
         let ok = rep.status == Status::Solved && rep.proven_shortest && rep.shortest_plies == Some(2);
         t.check("wild/open game, knights anywhere(sq)", ok, format!("expect 2   {}", summary(&rep, secs)));
 
-        // Pieces anywhere from the start: White to have the same material but a bishop moved.
         let tpos = play_san(&init, "e4 e5 Bc4 Bc5");
         let mut r = req(None, fen(&tpos), Mode::Shortest, 3000);
         r.match_opts = MatchOptions { pieces_anywhere: true, ..Default::default() };
@@ -355,7 +335,6 @@ fn main() {
         let target = fen(&play_san(&init, line));
         let opts = MatchOptions::default();
         let n = line.split_whitespace().count() as u32;
-        // Cold call (builds the cache), then the walk.
         let t0 = Instant::now();
         let lb0 = lower_bound(None, &target, &opts).unwrap();
         let cold = t0.elapsed().as_secs_f64() * 1000.0;
@@ -406,7 +385,6 @@ fn main() {
     }
 
     if on("brute") {
-        // Breadth-first enumeration of every position up to 5 plies, with path counts.
         let t0 = Instant::now();
         let key = |p: &Chess| p.zobrist_hash::<Zobrist64>(EnPassantMode::Legal).0;
         let mut depth_of: HashMap<u64, (u32, u64, Chess)> = HashMap::new();
@@ -473,7 +451,6 @@ fn main() {
     }
 
     println!("\n{} passed, {} failed in {:.1}s", t.pass, t.fail, t_all.elapsed().as_secs_f64());
-    // JSON shape smoke test.
     let r = req(None, fen(&play_san(&init, "e4 e5")), Mode::Shortest, 1000);
     let (rep, _, _) = run(&r);
     let js = serde_json::to_string(&rep).unwrap();

@@ -1,10 +1,6 @@
-//! Minimum-cost assignment (Hungarian algorithm, O(n^3)) for small square matrices.
-
 pub const MAXN: usize = 32;
-/// Cost used for impossible pairings.
 pub const BIG: i32 = 10_000;
 
-/// `a` is n×n row-major. Returns (total cost, column assigned to each row).
 pub fn solve(n: usize, a: &[i32]) -> (i32, [u8; MAXN]) {
     debug_assert!(n <= MAXN - 1);
     const INF: i32 = i32::MAX / 4;

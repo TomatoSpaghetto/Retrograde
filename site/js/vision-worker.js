@@ -1,4 +1,3 @@
-// Runs the Rust image reader off the main thread.
 import init, * as wasm from '../pkg/web.js';
 
 const ready = init();

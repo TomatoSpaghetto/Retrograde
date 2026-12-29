@@ -1,4 +1,3 @@
-// node run.js : runs a few cases through the WebAssembly build and prints timing.
 const { solve_json } = require('./pkg/retro_wasm_check.js');
 const cases = [
   ['italian O-O (8)', null, 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 6 5', 'shortest', 5000],

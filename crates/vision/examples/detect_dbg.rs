@@ -1,4 +1,3 @@
-//! Print detection failures: detect_dbg <suite_dir> [--max N]
 mod common;
 use common::*;
 use vision::RgbaImage;

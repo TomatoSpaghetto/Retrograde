@@ -1,10 +1,7 @@
-//! Precomputed move-distance tables that respect permanent obstacles.
-
 use shakmaty::{attacks, Bitboard, Color, Role, Square};
 
 pub const INF: u8 = 100;
 
-/// Index of a non-pawn role in the distance table.
 #[inline]
 pub fn ridx(r: Role) -> usize {
     match r {
@@ -18,12 +15,11 @@ pub fn ridx(r: Role) -> usize {
 }
 
 pub struct Tables {
-    /// Squares holding pieces that never move between start and target (impassable for everyone).
     pub fixed: Bitboard,
-    dist: Vec<u8>,  // 5 * 64 * 64
-    pdist: Vec<u8>, // 2 * 64 * 64
-    promo: Vec<u8>, // 2 * 4 * 64 * 64
-    prank: Vec<u8>, // 2 * 3 * 64
+    dist: Vec<u8>,
+    pdist: Vec<u8>,
+    promo: Vec<u8>,
+    prank: Vec<u8>,
 }
 
 fn piece_moves(r: usize, sq: Square, fixed: Bitboard) -> Bitboard {
@@ -144,25 +140,21 @@ impl Tables {
         t
     }
 
-    /// Moves for a non-pawn piece (role index via `ridx`) from -> to.
     #[inline]
     pub fn dist(&self, r: usize, from: Square, to: Square) -> u8 {
         self.dist[r * 4096 + from.to_usize() * 64 + to.to_usize()]
     }
 
-    /// Moves for a pawn of colour index `c` (pushes, double steps and captures).
     #[inline]
     pub fn pdist(&self, c: usize, from: Square, to: Square) -> u8 {
         self.pdist[c * 4096 + from.to_usize() * 64 + to.to_usize()]
     }
 
-    /// Moves for a pawn to promote to role `r` (index 0..4 = N,B,R,Q) and then reach `to`.
     #[inline]
     pub fn promo(&self, c: usize, r: usize, from: Square, to: Square) -> u8 {
         self.promo[((c * 4 + r) * 64 + from.to_usize()) * 64 + to.to_usize()]
     }
 
-    /// Moves for a pawn to promote at all (kind 0 = anywhere, 1 = on a light square, 2 = dark).
     #[inline]
     pub fn prank(&self, c: usize, kind: usize, from: Square) -> u8 {
         self.prank[c * 192 + kind * 64 + from.to_usize()]

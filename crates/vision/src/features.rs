@@ -1,16 +1,3 @@
-//! Per-square feature vector (computed identically for training and inference).
-//!
-//! Layout (FEAT_DIM = 716):
-//!   [0..576)   HOG-like: 8x8 cells of 4x4 px, 9 unsigned orientation bins, 3x3-neighbourhood
-//!              normalisation, clipped
-//!   [576..640) (blurred gray - background) pooled to 8x8
-//!   [640..704) foreground mask (|blurred gray - background| > t) pooled to 8x8
-//!   [704..716) foreground / background statistics
-//!   [716..748) silhouette row spans (leftmost..rightmost foreground per row)
-//!   [748..780) top profile (first foreground row per column)
-//!   [780..784) silhouette scalars (top, bottom, centroid y, max-span row)
-//!   [784..928) coarse HOG: 4x4 cells of 8x8 px, 9 bins
-
 use crate::img::{luma, CROP};
 
 pub const FEAT_DIM: usize = 928;
@@ -18,11 +5,8 @@ const CELLS: usize = 8;
 const BINS: usize = 9;
 
 pub struct SquareStats {
-    /// Median RGB of an inset band 3..6 px from the edge (robust to small outline offsets).
     pub inset_rgb: [f32; 3],
-    /// Fraction of "ink" pixels in the four corner patches TL, TR, BL, BR (coordinate labels).
     pub corner_ink: [f32; 4],
-    /// Mean absolute deviation of the ring from its median (texture / hatching measure).
     pub ring_texture: f32,
 }
 
@@ -33,7 +17,6 @@ pub fn features(crop: &[[f32; 3]]) -> (Vec<f32>, SquareStats) {
         let p = crop[i];
         g[i] = luma(p[0], p[1], p[2]);
     }
-    // 3x3 blur
     let mut gb = vec![0f32; n * n];
     for y in 0..n {
         for x in 0..n {
@@ -52,7 +35,6 @@ pub fn features(crop: &[[f32; 3]]) -> (Vec<f32>, SquareStats) {
             gb[y * n + x] = s / c;
         }
     }
-    // ring statistics
     let mut ring: Vec<f32> = Vec::with_capacity(400);
     for y in 0..n {
         for x in 0..n {
@@ -67,7 +49,6 @@ pub fn features(crop: &[[f32; 3]]) -> (Vec<f32>, SquareStats) {
 
     let mut f = vec![0f32; FEAT_DIM];
 
-    // --- HOG
     let mut hist = vec![0f32; CELLS * CELLS * BINS];
     for y in 0..n {
         for x in 0..n {
@@ -118,7 +99,6 @@ pub fn features(crop: &[[f32; 3]]) -> (Vec<f32>, SquareStats) {
         }
     }
 
-    // --- pooled difference and mask
     let t = (3.0 * mad).max(0.1);
     let mut fg_vals: Vec<f32> = Vec::with_capacity(n * n);
     let mut fg_sat = 0f32;
@@ -193,7 +173,6 @@ pub fn features(crop: &[[f32; 3]]) -> (Vec<f32>, SquareStats) {
     }
     s[10] = luma(center[0], center[1], center[2]);
     s[11] = mad * 4.0;
-    // --- silhouette (foreground = differs from background; spans fill hollow white pieces)
     {
         let mut top = n as f32;
         let mut bottom = 0f32;
@@ -237,7 +216,6 @@ pub fn features(crop: &[[f32; 3]]) -> (Vec<f32>, SquareStats) {
         f[782] = if cnt > 0.0 { cy / cnt / n as f32 } else { 0.5 };
         f[783] = maxspan.1 as f32 / n as f32;
     }
-    // --- coarse HOG from the fine cell histograms (2x2 merge)
     {
         let mut coarse = [0f32; 16 * BINS];
         for cy in 0..CELLS {
@@ -266,7 +244,6 @@ pub fn features(crop: &[[f32; 3]]) -> (Vec<f32>, SquareStats) {
         }
         corner_ink[k] = cnt as f32 / 110.0;
     }
-    // texture of the ring excluding its outermost pixel (less sensitive to outline offsets)
     let mut tsum = 0f32;
     let mut tn = 0f32;
     for y in 1..n - 1 {

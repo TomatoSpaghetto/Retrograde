@@ -4,12 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Retrograde</title>
-<meta name="claude:search" content="A chess app that loads a position from a screenshot, a move list or a board you set up, lets you play on from it against Stockfish, and works backwards to find games that could have reached it. It also finds move sequences that connect two positions, graded by Stockfish. A large slate-blue board with an eval bar beside a side panel of tabs, like an analysis board with a proof-game solver.">
+<meta name="description" content="A chess app that loads a position from a screenshot, a move list or a board you set up, lets you play on from it against Stockfish, and works backwards to find games that could have reached it. It also finds move sequences that connect two positions, graded by Stockfish. A large slate-blue board with an eval bar beside a side panel of tabs, like an analysis board with a proof-game solver.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect x='9' y='9' width='22' height='22' rx='3' fill='%23dfe4e8'/%3E%3Cpath d='M9 9h11v11H9zM20 20h11v11H20z' fill='%237c94a9'/%3E%3Cpath d='M33.5 13A15.5 15.5 0 1 0 35 23' fill='none' stroke='%23e8492b' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700&display=swap">
 <link rel="stylesheet" href="css/app.css">
+<script src="js/coi-config.js"></script>
+<script src="coi-serviceworker.js"></script>
 </head>
 <body>
 <header class="top">
@@ -20,9 +22,17 @@
   <nav class="tabs" role="tablist" aria-label="Sections">
     <button role="tab" id="tab-setup" data-tab="setup" aria-selected="true">Set up</button>
     <button role="tab" id="tab-play" data-tab="play" aria-selected="false">Play</button>
+    <button role="tab" id="tab-review" data-tab="review" aria-selected="false">Review</button>
+    <button role="tab" id="tab-puzzles" data-tab="puzzles" aria-selected="false">Puzzles</button>
+    <button role="tab" id="tab-lessons" data-tab="lessons" aria-selected="false">Train</button>
+    <button role="tab" id="tab-progress" data-tab="progress" aria-selected="false">Progress</button>
     <button role="tab" id="tab-trace" data-tab="trace" aria-selected="false">How did we get here?</button>
     <button role="tab" id="tab-path" data-tab="path" aria-selected="false">A → B</button>
   </nav>
+  <button class="engine-chip" id="engineBtn" aria-haspopup="dialog" aria-controls="engineDialog" title="Engine settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+    <span id="engineChip">Stockfish 19</span>
+  </button>
 </header>
 
 <main class="layout">
@@ -49,7 +59,6 @@
   </section>
 
   <section class="panel">
-    <!-- SET UP -->
     <div data-pane="setup">
       <div style="display:grid;gap:14px">
         <h2>Set up a position</h2>
@@ -81,7 +90,18 @@
         </div>
 
         <div data-subpane="moves" hidden style="display:grid;gap:12px">
-          <label class="field" for="movesText">Paste moves, a PGN, or a FEN
+          <label class="field" for="importBox">Import a game from chess.com or lichess</label>
+          <div class="import-row">
+            <input id="importBox" type="text" placeholder="Game link, or a chess.com username" autocomplete="off" spellcheck="false" aria-describedby="importNote">
+            <button id="importGo">Import</button>
+          </div>
+          <div class="import-row" id="importUserRow" hidden>
+            <input id="importUser" type="text" placeholder="chess.com username of either player" autocomplete="off" spellcheck="false" aria-label="chess.com username">
+            <button id="importUserGo">Find the game</button>
+          </div>
+          <p class="field-note" id="importNote">Paste a game link from chess.com or lichess (a lichess study works too), or type a chess.com username to pick one of their recent games.</p>
+          <div class="import-list" id="importList" hidden></div>
+          <label class="field" for="movesText">Or paste moves, a PGN, or a FEN
             <textarea id="movesText" rows="6" placeholder="1. e4 e5 2. Nf3 Nc6 3. Bb5 a6"></textarea>
           </label>
           <div class="row"><button class="primary" id="loadMoves">Load</button></div>
@@ -126,6 +146,7 @@
           <p>With this position:</p>
           <div class="row">
             <button class="primary" data-goto="play">Play from here</button>
+            <button data-goto="review" id="gotoReview" hidden>Review the game</button>
             <button data-goto="trace">How did we get here?</button>
             <button data-goto="path">Use in A → B</button>
           </div>
@@ -133,12 +154,12 @@
       </div>
     </div>
 
-    <!-- PLAY -->
     <div data-pane="play" hidden>
       <div style="display:grid;gap:14px">
         <h2>Play from the position</h2>
         <div class="seg" id="oppSeg" aria-label="Opponent">
-          <button data-opp="engine" aria-selected="true">Against Stockfish</button>
+          <button data-opp="engine" aria-selected="true">Stockfish</button>
+          <button data-opp="maia" aria-selected="false">Human-like</button>
           <button data-opp="none" aria-selected="false">Both sides myself</button>
         </div>
         <div id="engineOpts" style="display:grid;gap:12px">
@@ -146,15 +167,44 @@
             <button data-color="w" aria-selected="true">I'm White</button>
             <button data-color="b" aria-selected="false">I'm Black</button>
           </div>
+          <div id="maiaOpts" hidden style="display:grid;gap:8px">
+            <label class="field" for="maiaElo">Plays like a lichess player rated
+              <select id="maiaElo">
+                <option value="1100">1100</option><option value="1200">1200</option><option value="1300">1300</option>
+                <option value="1400">1400</option><option value="1500" selected>1500</option><option value="1600">1600</option>
+                <option value="1700">1700</option><option value="1800">1800</option><option value="1900">1900</option>
+              </select>
+            </label>
+            <p class="field-note">Maia (University of Toronto's CSSLab) learned from millions of lichess games at each rating to play the moves people at that rating actually play, mistakes included, instead of the best ones. Its network (1.3 MB) downloads the first time.</p>
+          </div>
+          <div id="sfOpts" style="display:grid;gap:12px">
           <label class="field" for="level"><span>Stockfish strength: <output id="levelOut">1400</output></span>
-            <input type="range" id="level" min="0" max="7" step="1" value="3">
+            <input type="range" id="level" min="0" max="12" step="1" value="3" aria-describedby="levelNote">
           </label>
+          <label class="field" for="thinkTime">Thinking time per move
+            <select id="thinkTime">
+              <option value="0">The level's own pace</option>
+              <option value="300">0.3 seconds</option>
+              <option value="1000">1 second</option>
+              <option value="3000">3 seconds</option>
+              <option value="10000">10 seconds</option>
+              <option value="30000">30 seconds</option>
+              <option value="60000">1 minute</option>
+            </select>
+          </label>
+          <p class="field-note" id="levelNote"></p>
+          </div>
         </div>
         <div class="checks">
           <label><input type="checkbox" id="evalOn" checked> Eval bar</label>
           <label><input type="checkbox" id="arrowOn"> Best-move arrow</label>
           <label><input type="checkbox" id="linesOn"> Engine lines</label>
+          <label><input type="checkbox" id="threatOn"> Show threats</label>
+          <label><input type="checkbox" id="coachOn"> Coach me</label>
         </div>
+        <p class="field-note" id="threatNote" hidden></p>
+        <div class="coach" id="coachBox" hidden aria-live="polite"></div>
+        <p class="engine-info" id="engineInfo" aria-live="off"></p>
         <div class="row">
           <button class="primary" id="newGame">Restart from set-up position</button>
           <button id="hint">Hint</button>
@@ -162,16 +212,85 @@
         </div>
         <p class="msg" id="playMsg" aria-live="polite"></p>
         <div class="lines" id="engineLines" hidden></div>
+        <div class="cloud" id="cloudBox" hidden></div>
         <div class="movelist" id="playMoves"></div>
-        <div class="row"><button id="copyPgn">Copy PGN</button><button id="copyFen">Copy FEN</button></div>
+        <div class="row"><button id="copyPgn">Copy PGN</button><button id="copyFen">Copy FEN</button><button id="reviewPlay">Review this game</button></div>
       </div>
     </div>
 
-    <!-- TRACE -->
+    <div data-pane="review" hidden>
+      <div style="display:grid;gap:14px">
+        <h2>Game review</h2>
+        <p class="lede">Stockfish goes over every move of a game and grades it the way lichess does: accuracy for each side, where the game turned, and a better move for each mistake.</p>
+        <div class="seg" id="reviewSrc" aria-label="Which game">
+          <button data-src="loaded" aria-selected="true">Game from Set up</button>
+          <button data-src="play" aria-selected="false">Game from Play</button>
+        </div>
+        <p class="field-note" id="reviewWhat"></p>
+        <fieldset><legend>How deeply Stockfish looks at each position</legend>
+          <div class="seg" id="reviewDepth">
+            <button data-depth="quick" aria-selected="false">Quick</button>
+            <button data-depth="standard" aria-selected="true">Standard</button>
+            <button data-depth="deep" aria-selected="false">Deep</button>
+          </div>
+        </fieldset>
+        <div class="row"><button class="primary" id="reviewRun">Review the game</button><button id="reviewStop" hidden>Stop</button></div>
+        <div id="reviewOut" style="display:grid;gap:16px"></div>
+      </div>
+    </div>
+
+    <div data-pane="puzzles" hidden>
+      <div style="display:grid;gap:14px">
+        <h2>Puzzles</h2>
+        <div class="seg" id="pzMode" aria-label="Kind of puzzles">
+          <button data-mode="rated" aria-selected="true">Rated</button>
+          <button data-mode="theme" aria-selected="false">Themes</button>
+          <button data-mode="mistakes" aria-selected="false">My mistakes</button>
+          <button data-mode="rush" aria-selected="false">Rush</button>
+          <button data-mode="streak" aria-selected="false">Streak</button>
+          <button data-mode="wood" aria-selected="false">Cycles</button>
+        </div>
+        <div id="pzIntro" style="display:grid;gap:12px"></div>
+        <div id="pzBox" hidden style="display:grid;gap:12px">
+          <div class="pz-head"><strong id="pzTitle"></strong><span id="pzMeta" class="muted small"></span></div>
+          <p class="pz-say" id="pzSay" aria-live="polite"></p>
+          <div class="row" id="pzActions"></div>
+          <div id="pzAfter" style="display:grid;gap:8px"></div>
+        </div>
+        <div class="pz-strip" id="pzStrip" aria-label="Recent results"></div>
+        <p class="field-note" id="pzNote">Puzzles come from lichess's open puzzle database (6 million rated puzzles from real games), read on demand from lichess's puzzle API or from the copy lichess publishes on Hugging Face. Nothing is stored in this site; your rating and progress stay in this browser.</p>
+      </div>
+    </div>
+
+    <div data-pane="lessons" hidden>
+      <div style="display:grid;gap:14px">
+        <h2>Train</h2>
+        <div id="lessonList" style="display:grid;gap:16px"></div>
+        <div id="lessonBox" hidden style="display:grid;gap:12px"></div>
+      </div>
+    </div>
+
+    <div data-pane="progress" hidden>
+      <div style="display:grid;gap:14px">
+        <h2>Progress</h2>
+        <p class="lede">How your games and training are going: ratings, results and openings from your chess.com games, and your puzzles and reviews from this browser.</p>
+        <label class="field" for="progUser">chess.com username</label>
+        <div class="import-row">
+          <input id="progUser" type="text" placeholder="Your chess.com username" autocomplete="off" spellcheck="false">
+          <select id="progMonths" aria-label="How far back" style="width:auto">
+            <option value="3">3 months</option><option value="6" selected>6 months</option><option value="12">12 months</option>
+          </select>
+          <button id="progGo">Load</button>
+        </div>
+        <p class="field-note" id="progNote"></p>
+        <div id="progOut" style="display:grid;gap:18px"></div>
+      </div>
+    </div>
+
     <div data-pane="trace" hidden>
       <div style="display:grid;gap:14px">
         <h2>How did we get here?</h2>
-        <p class="lede">Works backwards from the position to the starting setup and finds games that reach it, then grades each one with Stockfish.</p>
+        <p class="lede">Finds games from the starting position that reach this one: the shortest possible, well-played games that Stockfish steers there, and real master games that reached it, if any. Every game is graded the way lichess grades accuracy.</p>
         <div class="target" id="traceTarget"></div>
         <div class="seg" id="traceMode" aria-label="Kind of games">
           <button data-mode="both" aria-selected="true">Shortest + realistic</button>
@@ -179,15 +298,15 @@
           <button data-mode="realistic" aria-selected="false">Realistic</button>
         </div>
         <label class="field" for="traceTime">Search time
-          <input id="traceTime" type="text" value="30s" placeholder="e.g. 45s, 2m, 1.5 min" autocomplete="off" spellcheck="false">
+          <input id="traceTime" type="text" value="1 min" placeholder="e.g. 45s, 2 min, 1h 30m" autocomplete="off" spellcheck="false" aria-describedby="traceTimeNote">
         </label>
-        <p style="margin:0;font-size:13px;color:var(--muted)">Seconds if you only type a number. Between 5 seconds and 1 hour.</p>
+        <p class="field-note" id="traceTimeNote">A number alone means seconds; 2:30 means minutes and seconds. Up to 12 hours. Longer searches find better-played games.</p>
+        <p class="field-note" id="lichessNote"></p>
         <div class="row"><button class="primary" id="traceRun">Find games</button><button id="traceStop" hidden>Stop</button></div>
         <div id="traceOut" style="display:grid;gap:14px"></div>
       </div>
     </div>
 
-    <!-- PATH -->
     <div data-pane="path" hidden>
       <div style="display:grid;gap:14px">
         <h2>A → B</h2>
@@ -216,15 +335,79 @@
           <button data-mode="realistic" aria-selected="false">Realistic</button>
         </div>
         <label class="field" for="pathTime">Search time
-          <input id="pathTime" type="text" value="30s" placeholder="e.g. 45s, 2m, 1.5 min" autocomplete="off" spellcheck="false">
+          <input id="pathTime" type="text" value="1 min" placeholder="e.g. 45s, 2 min, 1h 30m" autocomplete="off" spellcheck="false" aria-describedby="pathTimeNote">
         </label>
-        <p style="margin:0;font-size:13px;color:var(--muted)">Seconds if you only type a number. Between 5 seconds and 1 hour.</p>
+        <p class="field-note" id="pathTimeNote">A number alone means seconds; 2:30 means minutes and seconds. Up to 12 hours. Longer searches find better-played paths.</p>
         <div class="row"><button class="primary" id="pathRun">Find paths</button><button id="pathStop" hidden>Stop</button></div>
         <div id="pathOut" style="display:grid;gap:14px"></div>
       </div>
     </div>
   </section>
 </main>
+<dialog id="engineDialog" aria-labelledby="engineTitle">
+  <div class="dlg">
+    <div class="dlg-head">
+      <h2 id="engineTitle">Engine</h2>
+      <button class="icon" id="engineClose" aria-label="Close">✕</button>
+    </div>
+    <section class="dlg-sec">
+      <h3>Stockfish 19 for analysis and play</h3>
+      <div class="seg" id="netSeg" aria-label="Network">
+        <button data-net="lite" aria-selected="true">Lite · 1.8 MB</button>
+        <button data-net="full" aria-selected="false">Full NNUE · 95 MB</button>
+      </div>
+      <p class="field-note" id="netNote"></p>
+      <label class="field" for="threads"><span>Threads: <output id="threadsOut">1</output></span>
+        <input type="range" id="threads" min="1" max="4" step="1" value="1" aria-describedby="threadsNote">
+      </label>
+      <p class="field-note" id="threadsNote"></p>
+      <div class="checks" id="isolateRow"><label><input type="checkbox" id="isolate"> Allow multi-threading on this site (reloads the page once)</label></div>
+      <label class="field" for="hash">Hash table
+        <select id="hash">
+          <option value="16">16 MB</option><option value="32">32 MB</option><option value="64">64 MB</option>
+          <option value="128">128 MB</option><option value="256">256 MB</option><option value="512">512 MB</option>
+          <option value="1024">1 GB</option>
+        </select>
+      </label>
+    </section>
+    <section class="dlg-sec">
+      <h3>Live analysis in Play</h3>
+      <div class="dlg-grid">
+        <label class="field" for="anaDepth">Depth
+          <select id="anaDepth">
+            <option value="16">16 (quick)</option><option value="20">20</option><option value="24">24</option>
+            <option value="30">30</option><option value="36">36</option><option value="45">45</option>
+            <option value="0">No limit: keep searching</option>
+          </select>
+        </label>
+        <label class="field" for="anaLines">Engine lines
+          <select id="anaLines"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
+        </label>
+      </div>
+      <div class="checks"><label><input type="checkbox" id="cloudOn"> Lichess cloud analysis and endgame tablebases (7 pieces or fewer)</label></div>
+    </section>
+    <section class="dlg-sec">
+      <h3>Grading and searching for games</h3>
+      <div class="seg" id="gradeSeg" aria-label="Grading strength">
+        <button data-grade="fast" aria-selected="false">Fast</button>
+        <button data-grade="standard" aria-selected="true">Standard</button>
+        <button data-grade="strong" aria-selected="false">Strong</button>
+        <button data-grade="deep" aria-selected="false">Deep</button>
+      </div>
+      <p class="field-note" id="gradeNote"></p>
+      <div class="dlg-grid">
+        <label class="field" for="searchNet">Network
+          <select id="searchNet"><option value="lite">Lite (faster)</option><option value="full">Full NNUE (more accurate)</option></select>
+        </label>
+        <label class="field" for="searchEngines">Engines in parallel
+          <select id="searchEngines"></select>
+        </label>
+      </div>
+      <p class="field-note">Changes apply to the next search.</p>
+    </section>
+    <p class="msg" id="engineStatus" aria-live="polite"></p>
+  </div>
+</dialog>
 <div id="toast" role="status"></div>
 <script type="module" src="js/app.js"></script>
 </body>

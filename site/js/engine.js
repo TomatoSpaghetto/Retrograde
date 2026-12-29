@@ -1,22 +1,18 @@
-// Stockfish (WebAssembly, single-threaded "lite" build) running in a Web Worker, spoken to over UCI.
 import { LOCAL_STOCKFISH } from './config.js';
-//
-// Two ways to load it:
-//  * Local copy: site/vendor/stockfish/ holds the official npm files (fetch-stockfish.sh puts them
-//    there and sets LOCAL_STOCKFISH in config.js).
-//  * Hosted page that may only load scripts from a CDN (no .wasm fetches): a small worker loads the
-//    official stockfish@19.0.1 lite WebAssembly as base64 from the npm package stockfish-19-lite-wasm,
-//    checks its SHA-256 against the official build, and hands those bytes to the official engine script.
-const LOCAL_JS = new URL('../vendor/stockfish/stockfish-19-lite-single.js', import.meta.url).href;
+const VENDOR = new URL('../vendor/stockfish/', import.meta.url).href;
 const params = new URLSearchParams(location.search);
 const LOCAL_CDN = params.get('cdn') === 'local' ? location.origin + '/_cdn/' : null;
 const CDN = LOCAL_CDN || 'https://cdn.jsdelivr.net/npm/';
-// jsDelivr won't serve files from the (very large) stockfish package, so its engine script comes from unpkg.
 const ENGINE_URLS = LOCAL_CDN ? [LOCAL_CDN + 'stockfish@19.0.1/bin/stockfish-19-lite-single.js']
   : ['https://unpkg.com/stockfish@19.0.1/bin/stockfish-19-lite-single.js', 'https://cdn.jsdelivr.net/npm/stockfish@19.0.1/bin/stockfish-19-lite-single.js'];
-// SHA-256 of bin/stockfish-19-lite-single.wasm in the official npm package stockfish@19.0.1.
 const WASM_SHA256 = 'ee4f115bdb2d32cadf96cada104a05b5ec257d7ad6f57582190b49bc71f096de';
 
+export const BUILDS = {
+  lite: { label: 'Lite', single: 'stockfish-19-lite-single.js', multi: 'stockfish-19-lite.js', bytes: { single: 1845971, multi: 1697617 } },
+  full: { label: 'Full NNUE', single: 'stockfish-19-single.js', multi: 'stockfish-19.js', bytes: { single: 99169054, multi: 99076105 } },
+};
+
+export const DEFAULT_PROFILE = { net: 'lite', threads: 1, hash: 32 };
 const CDN_WORKER = `
 const bytesUrl = ${JSON.stringify(CDN + 'stockfish-19-lite-wasm@19.0.1/stockfish-19-lite-single.wasm.js')};
 const engineUrls = ${JSON.stringify(ENGINE_URLS)};
@@ -30,7 +26,6 @@ for (let i = 0; i < raw.length; i++) bin[i] = raw.charCodeAt(i);
 delete self.STOCKFISH_19_LITE_SINGLE_WASM;
 const ok = crypto.subtle.digest('SHA-256', bin).then((h) =>
   [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('') === ${JSON.stringify(WASM_SHA256)});
-// The engine script fetches its .wasm; answer that one request from the checked bytes.
 self.fetch = async () => {
   if (!(await ok)) {
     postMessage('retrograde-error Stockfish download failed its integrity check, so it was not run.');
@@ -40,16 +35,23 @@ self.fetch = async () => {
 };
 let loaded = false;
 for (const u of engineUrls) {
-  try { importScripts(u); loaded = true; break; } catch (e) { /* try the next copy */ }
+  try { importScripts(u); loaded = true; break; } catch (e) {}
 }
 if (!loaded) postMessage('retrograde-error Stockfish could not be downloaded from the CDN.');
 `;
 
 let workerFactory = null;
+let customFactory = false;
+
+export function setEngineWorkerFactory(make) {
+  workerFactory = Promise.resolve(make);
+  customFactory = true;
+}
+
 function engineWorkerFactory() {
   if (!workerFactory) {
     workerFactory = (async () => {
-      if (LOCAL_STOCKFISH && !LOCAL_CDN) return () => new Worker(LOCAL_JS);
+      if (LOCAL_STOCKFISH && !LOCAL_CDN) return (b) => new Worker(VENDOR + b.file);
       const url = URL.createObjectURL(new Blob([CDN_WORKER], { type: 'text/javascript' }));
       return () => new Worker(url);
     })();
@@ -57,19 +59,58 @@ function engineWorkerFactory() {
   return workerFactory;
 }
 
-/** Parses a UCI "info" line. Scores are converted to White's point of view. */
+const present = new Map();
+function hasFile(name) {
+  if (!present.has(name)) {
+    present.set(name, fetch(VENDOR + name, { method: 'HEAD', cache: 'no-store' }).then((r) => r.ok, () => false));
+  }
+  return present.get(name);
+}
+
+let availability = null;
+export function engineAvailability() {
+  if (!availability) {
+    availability = (async () => {
+      const isolated = !!globalThis.crossOriginIsolated;
+      const cores = Math.max(1, navigator.hardwareConcurrency || 4);
+      if (customFactory || !LOCAL_STOCKFISH || LOCAL_CDN) return { local: false, full: false, multi: { lite: false, full: false }, isolated, cores };
+      const [fullJs, fullWasm, liteMt, fullMt] = await Promise.all([
+        hasFile(BUILDS.full.single), hasFile(BUILDS.full.single.replace(/\.js$/, '.wasm')),
+        hasFile(BUILDS.lite.multi), hasFile(BUILDS.full.multi),
+      ]);
+      return { local: true, full: fullJs && fullWasm, multi: { lite: isolated && liteMt, full: isolated && fullMt && fullJs && fullWasm }, isolated, cores };
+    })();
+  }
+  return availability;
+}
+
+async function resolveBuild(profile) {
+  const want = { ...DEFAULT_PROFILE, ...profile };
+  if (customFactory) return { net: 'lite', multi: false, file: BUILDS.lite.single, threads: 1, fellBack: false };
+  const a = await engineAvailability();
+  const net = want.net === 'full' && a.full ? 'full' : 'lite';
+  const multi = want.threads > 1 && a.multi[net];
+  return { net, multi, file: BUILDS[net][multi ? 'multi' : 'single'], threads: multi ? want.threads : 1, fellBack: net !== want.net };
+}
+
+const downloadSubs = new Set();
+export function onEngineDownload(fn) { downloadSubs.add(fn); return () => downloadSubs.delete(fn); }
+const emitDownload = (p) => { for (const fn of downloadSubs) fn(p); };
+
 function parseInfo(line, whiteToMove) {
   const t = line.split(' ');
   const info = {};
   for (let i = 1; i < t.length; i++) {
     const k = t[i];
     if (k === 'depth') info.depth = +t[++i];
+    else if (k === 'seldepth') info.seldepth = +t[++i];
     else if (k === 'multipv') info.multipv = +t[++i];
     else if (k === 'nodes') info.nodes = +t[++i];
     else if (k === 'nps') info.nps = +t[++i];
+    else if (k === 'time') info.time = +t[++i];
+    else if (k === 'hashfull') info.hashfull = +t[++i];
     else if (k === 'score') {
       const kind = t[++i], v = +t[++i];
-      // "mate 0" means the side to move is already checkmated.
       const raw = kind === 'mate' && v === 0 ? -1 : v;
       const s = whiteToMove ? raw : -raw;
       if (kind === 'cp') info.cp = s; else info.mate = s;
@@ -80,8 +121,11 @@ function parseInfo(line, whiteToMove) {
 }
 
 export class Engine {
-  constructor(name = 'engine') {
+  constructor(name = 'engine', profile = DEFAULT_PROFILE) {
     this.name = name;
+    this.profile = profile;
+    this.build = null;
+    this.uciOptions = {};
     this.worker = null;
     this.listeners = new Set();
     this.queue = Promise.resolve();
@@ -89,23 +133,77 @@ export class Engine {
     this.ready = null;
     this.options = {};
     this.seq = 0;
+    this.stopped = false;
+    this.gen = 0;
   }
 
   start() {
     if (this.ready) return this.ready;
+    const gen = this.gen;
     this.ready = new Promise(async (resolve, reject) => {
+      this.failStart = reject;
+      let make, build;
       try {
-        this.worker = (await engineWorkerFactory())();
+        make = await engineWorkerFactory();
+        build = await resolveBuild(typeof this.profile === 'function' ? this.profile() : this.profile);
       } catch (err) { reject(err); return; }
+      if (gen !== this.gen) { reject(new Error('cancelled')); return; }
+      const want = { ...DEFAULT_PROFILE, ...(typeof this.profile === 'function' ? this.profile() : this.profile) };
+      this.build = build;
+      this.worker = make(build);
+      this.listeners.clear();
+      this.uciOptions = {};
       this.worker.onmessage = (e) => {
         const line = typeof e.data === 'string' ? e.data : String(e.data ?? '');
         for (const fn of [...this.listeners]) fn(line);
       };
-      this.worker.onerror = (e) => reject(new Error(e.message || 'Stockfish failed to load'));
-      this.listeners.add((line) => { if (line.startsWith('retrograde-error ')) reject(new Error(line.slice(17))); });
-      this.waitFor((l) => l === 'uciok', () => this.send('uci'))
-        .then(() => { this.send('setoption name Hash value 32'); return this.isReady(); })
-        .then(resolve, reject);
+      let fell = false;
+      const failed = (msg) => {
+        if (fell) return;
+        if (build.net === 'full' && gen === this.gen) {
+          fell = true;
+          this.worker?.terminate();
+          this.ready = null;
+          const was = this.profile;
+          this.profile = { ...want, net: 'lite' };
+          this.start().then(() => { this.profile = was; this.build.fellBack = true; resolve(); }, reject);
+          emitDownload({ net: 'full', failed: msg });
+          return;
+        }
+        reject(new Error(msg));
+      };
+      this.worker.onerror = (e) => failed(e.message || 'Stockfish failed to load');
+      this.listeners.add((line) => { if (line.startsWith('retrograde-error ')) failed(line.slice(17)); });
+      if (build.net === 'full' && typeof MessageChannel !== 'undefined') {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = (e) => {
+          const p = e.data || {};
+          emitDownload({ net: 'full', loaded: p.loaded, total: p.total, percent: p.percent, done: p.percent >= 1 });
+        };
+        this.worker.postMessage('setoption name CanOutputEngineDownloadProgress');
+        this.worker.postMessage({ progressPort: ch.port2 }, [ch.port2]);
+      }
+      this.waitFor((l) => l === 'uciok', () => this.send('uci'), (l) => {
+        const m = /^option name (.+?) type (\w+)(?: default (\S*))?(?: min (-?\d+))?(?: max (-?\d+))?/.exec(l);
+        if (m) this.uciOptions[m[1]] = { type: m[2], def: m[3], min: m[4] != null ? +m[4] : null, max: m[5] != null ? +m[5] : null };
+      })
+        .then(() => {
+          const clamp = (name, v) => {
+            const o = this.uciOptions[name];
+            return Math.max(o?.min ?? 1, Math.min(o?.max ?? v, v));
+          };
+          const hash = clamp('Hash', want.hash || 32);
+          this.send(`setoption name Hash value ${hash}`);
+          this.options.Hash = hash;
+          if (build.multi) {
+            const threads = clamp('Threads', build.threads);
+            this.send(`setoption name Threads value ${threads}`);
+            this.options.Threads = threads;
+            build.threads = threads;
+          }
+          return this.isReady();
+        })
+        .then(() => (gen === this.gen ? resolve() : reject(new Error('cancelled'))), reject);
     });
     return this.ready;
   }
@@ -125,7 +223,6 @@ export class Engine {
 
   isReady() { return this.waitFor((l) => l === 'readyok', () => this.send('isready')); }
 
-  /** Sets UCI options, only sending ones that changed. Must run while idle (queued). */
   async setOptions(opts) {
     for (const [k, v] of Object.entries(opts)) {
       if (this.options[k] === v) continue;
@@ -135,28 +232,28 @@ export class Engine {
     await this.isReady();
   }
 
-  /** Stops whatever search is running. */
-  stop() { if (this.busy) this.send('stop'); }
+  stop() {
+    if (!this.busy) return;
+    this.stopped = true;
+    this.send('stop');
+  }
 
-  /**
-   * Searches a position. Any running search is stopped first.
-   * limits: {depth, movetime, nodes, infinite, multipv, options}
-   * onInfo(info) streams parsed info lines (White's point of view).
-   * Resolves {best, lines: [{multipv, cp|mate, depth, pv}]}.
-   */
   go(fen, limits = {}, onInfo) {
     const my = ++this.seq;
-    this.stop();
+    if (!limits.keep) this.stop();
     const run = async () => {
+      const gen = this.gen;
+      const gone = { best: null, lines: [], stopped: true };
       await this.start();
-      // A newer request arrived while this one waited its turn: skip it (unless asked to keep it).
       if (my !== this.seq && !limits.keep) return { best: null, lines: [], skipped: true };
       if (limits.options) await this.setOptions(limits.options);
       await this.setOptions({ MultiPV: limits.multipv || 1 });
+      if (gen !== this.gen) return gone;
       if (my !== this.seq && !limits.keep) return { best: null, lines: [], skipped: true };
-      const whiteToMove = (fen.split(' ')[1] || 'w') === 'w';
+      const whiteToMove = limits.relative ? true : (fen.split(' ')[1] || 'w') === 'w';
       const lines = [];
       this.busy = true;
+      this.stopped = false;
       this.send(`position fen ${fen}`);
       let cmd = 'go';
       if (limits.infinite) cmd += ' infinite';
@@ -165,35 +262,40 @@ export class Engine {
         if (limits.movetime) cmd += ` movetime ${limits.movetime}`;
         if (limits.nodes) cmd += ` nodes ${limits.nodes}`;
       }
-      // searchmoves must come last: it takes every remaining token.
       if (limits.searchmoves?.length) cmd += ` searchmoves ${limits.searchmoves.join(' ')}`;
       const done = await this.waitFor((l) => l.startsWith('bestmove'), () => this.send(cmd), (l) => {
-        if (!l.startsWith('info') || !l.includes(' pv ') || !l.includes(' score ')) return;
+        if (!l.startsWith('info') || !l.includes(' score ') || !(l.includes(' pv ') || l.includes(' depth 0 '))) return;
         const info = parseInfo(l, whiteToMove);
         if (info.bound) return;
         lines[(info.multipv || 1) - 1] = info;
         onInfo?.(info, lines);
       });
       this.busy = false;
+      if (gen !== this.gen) return gone;
       const best = done.split(' ')[1];
-      return { best: best && best !== '(none)' ? best : null, lines: lines.filter(Boolean) };
+      return { best: best && best !== '(none)' ? best : null, lines: lines.filter(Boolean), stopped: this.stopped };
     };
     const p = this.queue.then(run, run);
     this.queue = p.catch(() => {});
     return p;
   }
 
-  /** Quick evaluation of one position, White's point of view: {cp} or {mate}. */
-  async evaluate(fen, nodes = 60000) {
-    const r = await this.go(fen, { nodes, keep: true });
+  async evaluateRelative(fen, nodes = 40000) {
+    const stm = (fen.split(' ')[1] || 'w') === 'w' ? 'w' : 'b';
+    const r = await this.go(fen, { nodes, keep: true, relative: true });
+    if (r.stopped) throw new Error('cancelled');
     const l = r.lines[0] || {};
-    return { cp: l.cp, mate: l.mate, best: r.best, pv: l.pv || [] };
+    return { stm, cp: l.cp ?? null, mate: l.mate ?? null, best: r.best };
   }
 
   terminate() {
+    this.gen++;
     this.worker?.terminate();
     this.worker = null;
     this.ready = null;
+    this.failStart?.(new Error('cancelled'));
+    this.failStart = null;
+    for (const fn of [...this.listeners]) { fn('readyok'); fn('bestmove (none)'); }
     this.listeners.clear();
     this.options = {};
     this.busy = false;
@@ -201,14 +303,12 @@ export class Engine {
   }
 }
 
-/** Win probability (0..100) for White from an eval, using lichess's model. */
 export function winPct(ev) {
   if (ev.mate !== undefined && ev.mate !== null) return ev.mate > 0 ? 100 : 0;
   const cp = Math.max(-1500, Math.min(1500, ev.cp ?? 0));
   return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
 }
 
-/** Move accuracy (0..100) from the mover's win% before and after the move (lichess formula). */
 export function moveAccuracy(before, after) {
   const drop = Math.max(0, before - after);
   const a = 103.1668 * Math.exp(-0.04354 * drop) - 3.1669 + 1;
@@ -222,14 +322,19 @@ export function formatEval(ev) {
   return (v > 0 ? '+' : '') + v.toFixed(1);
 }
 
-/** Strength levels for the bot. */
+const elo = (e) => ({ label: String(e), elo: e, opts: { 'Skill Level': 20, 'UCI_LimitStrength': 'true', 'UCI_Elo': e }, limits: { movetime: 1000 } });
 export const LEVELS = [
-  { label: '≈800', opts: { 'UCI_LimitStrength': 'false', 'Skill Level': 0 }, limits: { depth: 1 } },
-  { label: '≈1000', opts: { 'UCI_LimitStrength': 'false', 'Skill Level': 2 }, limits: { depth: 3 } },
-  { label: '≈1200', opts: { 'UCI_LimitStrength': 'false', 'Skill Level': 5 }, limits: { depth: 5, movetime: 300 } },
-  { label: '1400', opts: { 'Skill Level': 20, 'UCI_LimitStrength': 'true', 'UCI_Elo': 1400 }, limits: { movetime: 500 } },
-  { label: '1700', opts: { 'Skill Level': 20, 'UCI_LimitStrength': 'true', 'UCI_Elo': 1700 }, limits: { movetime: 600 } },
-  { label: '2000', opts: { 'Skill Level': 20, 'UCI_LimitStrength': 'true', 'UCI_Elo': 2000 }, limits: { movetime: 800 } },
-  { label: '2400', opts: { 'Skill Level': 20, 'UCI_LimitStrength': 'true', 'UCI_Elo': 2400 }, limits: { movetime: 1000 } },
-  { label: 'Max', opts: { 'Skill Level': 20, 'UCI_LimitStrength': 'false' }, limits: { movetime: 1500 } },
+  { label: '≈800', opts: { 'UCI_LimitStrength': 'false', 'Skill Level': 0 }, limits: { depth: 1 }, fixed: true },
+  { label: '≈1000', opts: { 'UCI_LimitStrength': 'false', 'Skill Level': 2 }, limits: { depth: 3 }, fixed: true },
+  { label: '≈1200', opts: { 'UCI_LimitStrength': 'false', 'Skill Level': 5 }, limits: { depth: 5, movetime: 300 }, fixed: true },
+  ...[1400, 1600, 1800, 2000, 2200, 2400, 2600, 2800, 3000].map(elo),
+  { label: 'Full strength', opts: { 'Skill Level': 20, 'UCI_LimitStrength': 'false' }, limits: { movetime: 1500 }, full: true },
 ];
+
+export const THINK_TIMES = [0, 300, 1000, 3000, 10000, 30000, 60000];
+
+export function levelLimits(level, ms) {
+  const lv = LEVELS[level] || LEVELS[3];
+  if (!ms || lv.fixed) return { ...lv.limits };
+  return { movetime: ms };
+}

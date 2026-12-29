@@ -1,12 +1,3 @@
-//! Board detection for screenshots.
-//!
-//! A board's internal grid lines are columns (rows) where the horizontal (vertical) gradient
-//! flips sign every square: light→dark then dark→light along the same line. For each column we
-//! sum positive and negative gradients separately and keep `min(pos, neg)`, which is large only
-//! when both signs are present. Seven equally spaced peaks = the 7 internal lines. Candidates
-//! from both axes are combined and verified by checking that the 64 squares really alternate
-//! between two background tones.
-
 use crate::img::{blur3, to_gray, Gray, Integral};
 use crate::{Quad, RgbaImage};
 
@@ -19,14 +10,11 @@ struct Lattice {
 
 const GRAD_T: f32 = 0.015;
 
-/// Gradient sums with prefix sums so profiles restricted to a band are O(length).
 struct Grads {
     w: usize,
     h: usize,
-    /// column-cumulative (over y) of positive / negative dx: (h+1) x w
     cxp: Vec<f32>,
     cxn: Vec<f32>,
-    /// row-cumulative (over x) of positive / negative dy: h x (w+1)
     cyp: Vec<f32>,
     cyn: Vec<f32>,
 }
@@ -70,7 +58,6 @@ impl Grads {
         }
         Grads { w, h, cxp, cxn, cyp, cyn }
     }
-    /// Column profile over rows [y0, y1): min(sum pos dx, sum neg dx).
     fn col(&self, y0: usize, y1: usize) -> Vec<f32> {
         let (y0, y1) = (y0.min(self.h), y1.min(self.h));
         let w = self.w;
@@ -82,7 +69,6 @@ impl Grads {
             })
             .collect()
     }
-    /// Row profile over columns [x0, x1).
     fn row(&self, x0: usize, x1: usize) -> Vec<f32> {
         let (x0, x1) = (x0.min(self.w), x1.min(self.w));
         let w1 = self.w + 1;
@@ -114,12 +100,9 @@ fn robust_score(v: &mut [f32; 7]) -> f32 {
     s.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let med = s[3];
     let cap = 1.5 * med;
-    // weakest line matters: a real board has all seven.
     v.iter().map(|x| x.min(cap)).sum::<f32>() + 2.0 * s[1]
 }
 
-/// Find the best lattices (7 internal lines, period p) in a profile, by hypothesising lattices
-/// from pairs of profile peaks.
 fn find_lattices(prof: &[f32], pmin: f32, pmax: f32, top: usize) -> Vec<Lattice> {
     let n = prof.len();
     if n < 16 || pmax < pmin {
@@ -131,7 +114,6 @@ fn find_lattices(prof: &[f32], pmin: f32, pmax: f32, top: usize) -> Vec<Lattice>
         let c = if i + 1 < n { prof[i + 1] } else { 0.0 };
         m3[i] = prof[i].max(a).max(c);
     }
-    // local maxima
     let mut peaks: Vec<(usize, f32)> = (1..n - 1)
         .filter(|&i| prof[i] > 0.0 && prof[i] >= prof[i - 1] && prof[i] > prof[i + 1])
         .map(|i| (i, prof[i]))
@@ -182,7 +164,6 @@ fn find_lattices(prof: &[f32], pmin: f32, pmax: f32, top: usize) -> Vec<Lattice>
     out.into_iter().map(|l| refine(prof, l)).collect()
 }
 
-/// Sub-pixel refinement of offset and period using the interpolated profile.
 fn refine(prof: &[f32], l: Lattice) -> Lattice {
     let mut best = l;
     let mut best_s = -1.0;
@@ -208,7 +189,6 @@ fn refine(prof: &[f32], l: Lattice) -> Lattice {
     best
 }
 
-/// Verification: squares must alternate between two tones. Returns (score, contrast).
 fn verify(ii: &Integral, ox: f32, px: f32, oy: f32, py: f32) -> (f32, f32) {
     let mut vals = [0f32; 64];
     let b = 0.16;
@@ -268,7 +248,6 @@ fn verify(ii: &Integral, ox: f32, px: f32, oy: f32, py: f32) -> (f32, f32) {
     (score, contrast)
 }
 
-/// Cheap checkerboard score: three border boxes per square, robust class statistics.
 fn verify_fast(ii: &Integral, ox: f32, px: f32, oy: f32, py: f32) -> f32 {
     let mut cls: [Vec<f32>; 2] = [Vec::with_capacity(32), Vec::with_capacity(32)];
     for r in 0..8 {
@@ -302,8 +281,6 @@ fn verify_fast(ii: &Integral, ox: f32, px: f32, oy: f32, py: f32) -> f32 {
     c / (mad + 0.012)
 }
 
-/// Ratio of gradient-line strength on the lattice lines vs. half a square away, measured at the
-/// pyramid level where squares are ~10-25 px (texture and hatching average out there).
 fn sharpness(pyr: &[(usize, Grads)], ox: f32, px: f32, oy: f32, py: f32) -> f32 {
     let mut pick = &pyr[0];
     for l in pyr {
@@ -328,8 +305,6 @@ fn sharpness(pyr: &[(usize, Grads)], ox: f32, px: f32, oy: f32, py: f32) -> f32 
     ratio(&colp, ox, px).min(ratio(&rowp, oy, py))
 }
 
-/// With the period known from one axis, find the best offset on the other axis.
-/// `x_axis` = search the x offset using columns restricted to the board's rows.
 fn fixed_period_offset(gr: &Grads, x_axis: bool, o_other: f32, p: f32, o_guess: f32) -> f32 {
     let clampu = |v: f32, n: usize| (v.max(0.0) as usize).min(n);
     let prof = if x_axis {
@@ -354,7 +329,6 @@ fn fixed_period_offset(gr: &Grads, x_axis: bool, o_other: f32, p: f32, o_guess: 
     best.1
 }
 
-/// Candidate lattices found at one pyramid level, in level pixels.
 fn candidates(gr: &Grads, pmin: f32, out: &mut Vec<(Lattice, Lattice)>) {
     let (w, h) = (gr.w, gr.h);
     let pmax_x = (w as f32 / 7.6).min(h as f32 / 7.0);
@@ -363,8 +337,6 @@ fn candidates(gr: &Grads, pmin: f32, out: &mut Vec<(Lattice, Lattice)>) {
         return;
     }
     let band = |o: f32, p: f32, n: usize| ((o.max(0.0)) as usize, ((o + 8.0 * p).max(0.0) as usize).min(n));
-    // profiles over the full extent and over overlapping halves / quarters, so a small board
-    // next to a big text panel still produces peaks
     let bands = |n: usize| {
         let mut v = vec![(0usize, n)];
         for parts in [2usize, 4] {
@@ -417,14 +389,11 @@ fn candidates(gr: &Grads, pmin: f32, out: &mut Vec<(Lattice, Lattice)>) {
     }
 }
 
-/// Detect the board. Returns quad and confidence 0..1.
 pub fn detect(img: &RgbaImage) -> Option<(Quad, f32)> {
     let (iw, ih) = (img.width as usize, img.height as usize);
     if iw < 64 || ih < 64 || img.data.len() < iw * ih * 4 {
         return None;
     }
-    // Base level at <= ~1600 px on the long side, plus coarser levels (hatched / textured
-    // squares average out there).
     let base = ((iw.max(ih) + 1599) / 1600).max(1);
     let g0 = to_gray(img, base);
     let ii = Integral::new(&g0);
@@ -434,7 +403,6 @@ pub fn detect(img: &RgbaImage) -> Option<(Quad, f32)> {
     let mut pyr: Vec<(usize, Grads)> = Vec::new();
     loop {
         let mut v = Vec::new();
-        // squares under ~10 px at a level are found at finer levels
         let gr = Grads::new(&g);
         candidates(&gr, if level == 1 { 12.0 / base as f32 } else { 9.0 }.max(8.0), &mut v);
         pyr.push((level, gr));
@@ -446,7 +414,6 @@ pub fn detect(img: &RgbaImage) -> Option<(Quad, f32)> {
         if g.w.min(g.h) < 160 || level >= 4 {
             break;
         }
-        // next level: 2x box downscale
         let (w2, h2) = (g.w / 2, g.h / 2);
         let mut d = vec![0f32; w2 * h2];
         for y in 0..h2 {
@@ -458,7 +425,6 @@ pub fn detect(img: &RgbaImage) -> Option<(Quad, f32)> {
         level *= 2;
     }
     let (w, h) = (g0.w as f32, g0.h as f32);
-    // stage 1: dedupe and score every candidate (with ±1-square shifts) using a cheap check
     cands.retain(|(lx, ly, _)| (lx.p / ly.p - 1.0).abs() <= 0.06);
     let mut uniq: Vec<(f32, f32, f32, f32)> = Vec::new();
     for (lx, ly, _) in &cands {
@@ -486,7 +452,6 @@ pub fn detect(img: &RgbaImage) -> Option<(Quad, f32)> {
         .collect();
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
     scored.truncate(30);
-    // stage 2: full verification (with a square-forced variant) and grid-line sharpness
     let mut best: Option<(f32, f32, f32, f32, f32)> = None;
     for (_, (ox, px, oy, py)) in scored {
         let pm = 0.5 * (px + py);
@@ -509,7 +474,6 @@ pub fn detect(img: &RgbaImage) -> Option<(Quad, f32)> {
     if s <= 0.0 {
         return None;
     }
-    // final sub-pixel polish at the base level
     let gr = &pyr[0].1;
     let lx = refine(&gr.col(oy.max(0.0) as usize, (oy + 8.0 * py).max(0.0) as usize), Lattice { o: ox, p: px, score: 0.0 });
     let ly = refine(&gr.row(ox.max(0.0) as usize, (ox + 8.0 * px).max(0.0) as usize), Lattice { o: oy, p: py, score: 0.0 });

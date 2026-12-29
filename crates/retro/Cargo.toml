@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2021"
 description = "Retrograde chess analysis: reachability checks, proof games and A->B paths"
 
-# Standalone workspace so this crate builds and tests on its own.
 [workspace]
 
 [dependencies]
@@ -23,7 +22,6 @@ codegen-units = 1
 [profile.test]
 opt-level = 3
 
-# Fast-to-build optimised profile for benchmarks/iteration: cargo run --profile quick --example bench
 [profile.quick]
 inherits = "release"
 lto = false

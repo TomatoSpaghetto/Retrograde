@@ -1,8 +1,5 @@
-//! Small image helpers: grayscale, integral images, homographies, bilinear sampling.
-
 use crate::RgbaImage;
 
-/// Grayscale image, values 0..1.
 pub struct Gray {
     pub w: usize,
     pub h: usize,
@@ -14,7 +11,6 @@ pub fn luma(r: f32, g: f32, b: f32) -> f32 {
     0.299 * r + 0.587 * g + 0.114 * b
 }
 
-/// Grayscale with optional integer downscale factor (box average).
 pub fn to_gray(img: &RgbaImage, factor: usize) -> Gray {
     let f = factor.max(1);
     let (iw, ih) = (img.width as usize, img.height as usize);
@@ -38,7 +34,6 @@ pub fn to_gray(img: &RgbaImage, factor: usize) -> Gray {
     Gray { w, h, d }
 }
 
-/// 3x3 box blur (clamped borders).
 pub fn blur3(g: &Gray) -> Gray {
     let (w, h) = (g.w, g.h);
     let mut tmp = vec![0f32; w * h];
@@ -62,7 +57,6 @@ pub fn blur3(g: &Gray) -> Gray {
     Gray { w, h, d }
 }
 
-/// Summed-area table of a grayscale image, (w+1)*(h+1).
 pub struct Integral {
     pub w: usize,
     pub h: usize,
@@ -82,7 +76,6 @@ impl Integral {
         }
         Integral { w, h, s }
     }
-    /// Mean over [x0,x1)x[y0,y1) in float coords (rounded, clamped). Returns None if empty.
     pub fn mean(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<f32> {
         let cx = |v: f32| (v.round().max(0.0) as usize).min(self.w);
         let cy = |v: f32| (v.round().max(0.0) as usize).min(self.h);
@@ -96,16 +89,12 @@ impl Integral {
     }
 }
 
-/// Projective map from board coordinates (u,v in 0..8, u to the right, v down as displayed)
-/// to image pixel coordinates.
 #[derive(Clone, Copy, Debug)]
 pub struct Homography(pub [f64; 9]);
 
 impl Homography {
-    /// From a quad (TL, TR, BR, BL) for the 8x8 board.
     pub fn from_quad(q: &[[f32; 2]; 4]) -> Option<Self> {
         let src = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
-        // Solve A h = b for h (8 unknowns, h33 = 1).
         let mut a = [[0f64; 9]; 8];
         for i in 0..4 {
             let (u, v) = (src[i][0], src[i][1]);
@@ -113,7 +102,6 @@ impl Homography {
             a[2 * i] = [u, v, 1.0, 0.0, 0.0, 0.0, -u * x, -v * x, x];
             a[2 * i + 1] = [0.0, 0.0, 0.0, u, v, 1.0, -u * y, -v * y, y];
         }
-        // Gaussian elimination with partial pivoting.
         for col in 0..8 {
             let mut piv = col;
             for r in col + 1..8 {
@@ -156,7 +144,6 @@ impl Homography {
     }
 }
 
-/// Bilinear RGB sample (0..1) with clamped coordinates.
 #[inline]
 pub fn sample_rgb(img: &RgbaImage, x: f64, y: f64) -> [f32; 3] {
     let w = img.width as usize;
@@ -185,10 +172,7 @@ pub fn sample_rgb(img: &RgbaImage, x: f64, y: f64) -> [f32; 3] {
 
 pub const CROP: usize = 32;
 
-/// RGB crop of one board square (image-oriented row/col) resampled to CROP x CROP,
-/// area-averaged by supersampling. `expand` grows the sampled area (in squares) on each side.
 pub fn square_crop(img: &RgbaImage, hm: &Homography, row: usize, col: usize, expand: f64) -> Vec<[f32; 3]> {
-    // approximate square size in pixels to choose supersampling
     let (x0, y0) = hm.map(col as f64, row as f64);
     let (x1, y1) = hm.map(col as f64 + 1.0, row as f64 + 1.0);
     let (x2, y2) = hm.map(col as f64 + 1.0, row as f64);
@@ -221,7 +205,6 @@ pub fn square_crop(img: &RgbaImage, hm: &Homography, row: usize, col: usize, exp
     out
 }
 
-/// Median of a small slice (copies).
 pub fn median(v: &[f32]) -> f32 {
     if v.is_empty() {
         return 0.0;

@@ -1,6 +1,3 @@
-//! Static reachability analysis: proves many targets impossible with readable reasons and
-//! builds the permanent-obstacle map used by the search heuristic.
-
 use shakmaty::{
     attacks, Bitboard, CastlingSide, Chess, Color, Piece, Position, PositionErrorKinds, Role, Square,
 };
@@ -28,10 +25,8 @@ fn join_and(items: &[String]) -> String {
     }
 }
 
-/// Heuristics built for earlier calls, keyed by their permanent-obstacle set.
 pub(crate) type HeurCache = Vec<(Bitboard, Heur)>;
 
-/// Pieces that provably never move between start and target.
 fn compute_fixed(start: &Chess, tgt: &Target) -> (Bitboard, Vec<(Color, Role, Square)>, Vec<(Color, Role, Square)>) {
     let sb = start.board();
     let tb = &tgt.board;
@@ -40,9 +35,6 @@ fn compute_fixed(start: &Chess, tgt: &Target) -> (Bitboard, Vec<(Color, Role, Sq
         let p = Piece { color, role: Role::Pawn };
         let mine = sb.by_piece(p);
         for sq in mine & tb.by_piece(p) & !tgt.wild {
-            // Same pawn on the same square: it never moved, unless it was captured there and
-            // another pawn of ours took its place. That needs another pawn behind it (same file or
-            // within capturing reach), so only fix pawns no other pawn could ever replace.
             let replaceable = (mine & !Bitboard::from_square(sq)).into_iter().any(|o| {
                 let dr = match color {
                     Color::White => sq.rank().to_u32() as i32 - o.rank().to_u32() as i32,
@@ -66,7 +58,6 @@ fn compute_fixed(start: &Chess, tgt: &Target) -> (Bitboard, Vec<(Color, Role, Sq
             }
         }
     }
-    // Pieces boxed in by permanent obstacles can't move either.
     let mut caged_kept = Vec::new();
     let mut caged_gone = Vec::new();
     loop {
@@ -101,7 +92,6 @@ fn compute_fixed(start: &Chess, tgt: &Target) -> (Bitboard, Vec<(Color, Role, Sq
 }
 
 fn counts(b: &shakmaty::Board, mask: Bitboard, color: Color) -> [u32; 7] {
-    // pawn, knight, bishop(light), bishop(dark), rook, queen, king
     let c = b.by_color(color) & mask;
     [
         (c & b.pawns()).count() as u32,
@@ -118,9 +108,6 @@ pub fn analyze(start: &Chess, tgt: &Target) -> Analysis {
     analyze_with(start, tgt, &mut Vec::new())
 }
 
-/// Like `analyze`, but reuses (and takes) a heuristic from `cache` when the obstacle set matches.
-/// The returned heuristic is `Some` whenever the obstacle stage was reached (even if impossible),
-/// so callers can put it back into the cache; check `reach.possible`.
 pub(crate) fn analyze_with(start: &Chess, tgt: &Target, cache: &mut HeurCache) -> Analysis {
     let mut reasons: Vec<String> = Vec::new();
     let mut notes: Vec<String> = tgt.parse_notes.clone();
@@ -128,7 +115,6 @@ pub(crate) fn analyze_with(start: &Chess, tgt: &Target, cache: &mut HeurCache) -
     let tb = &tgt.board;
     let keep = !tgt.wild;
 
-    // --- Kings and pawns on the target board.
     for color in Color::ALL {
         let k = (tb.by_color(color) & tb.kings()).count();
         if k > 1 {
@@ -147,7 +133,6 @@ pub(crate) fn analyze_with(start: &Chess, tgt: &Target, cache: &mut HeurCache) -
         ));
     }
 
-    // --- Material can only decrease (promotions only turn pawns into pieces).
     let from_initial = *start == Chess::default();
     let start_label = if from_initial { "the starting position" } else { "the start position" };
     let sc_all = [counts(sb, Bitboard::FULL, Color::White), counts(sb, Bitboard::FULL, Color::Black)];
@@ -177,7 +162,6 @@ pub(crate) fn analyze_with(start: &Chess, tgt: &Target, cache: &mut HeurCache) -
                 start_label
             ));
         }
-        // Promotions needed.
         let bishops_by_colour = !tgt.pieces_anywhere || tgt.bishop_colors;
         let mut extra = 0u32;
         let mut what = Vec::new();
@@ -221,7 +205,6 @@ pub(crate) fn analyze_with(start: &Chess, tgt: &Target, cache: &mut HeurCache) -
         }
     }
 
-    // --- Castling rights can't be regained.
     if let Some(tcastle) = tgt.castling {
         let mut regained: Vec<String> = Vec::new();
         let mut lost_in_place: Vec<String> = Vec::new();
@@ -272,7 +255,6 @@ pub(crate) fn analyze_with(start: &Chess, tgt: &Target, cache: &mut HeurCache) -
                 .map(|s| castle_name(color, s))
                 .collect();
             if !kept.is_empty() && !from_initial {
-                // nothing extra to say for A->B
             } else if !kept.is_empty() {
                 notes.push(format!(
                     "{} can still castle ({}), so its king{} never moved.",
@@ -284,7 +266,6 @@ pub(crate) fn analyze_with(start: &Chess, tgt: &Target, cache: &mut HeurCache) -
         }
     }
 
-    // --- Checks (only meaningful for a concrete target).
     if tgt.concrete {
         let pe = tgt.position_errors;
         if pe.contains(PositionErrorKinds::OPPOSITE_CHECK) {
@@ -317,7 +298,6 @@ pub(crate) fn analyze_with(start: &Chess, tgt: &Target, cache: &mut HeurCache) -
         }
     }
 
-    // --- Permanent obstacles.
     let (fixed, caged_kept, caged_gone) = compute_fixed(start, tgt);
     for &(color, role, sq) in &caged_kept {
         notes.push(format!(
@@ -333,7 +313,6 @@ pub(crate) fn analyze_with(start: &Chess, tgt: &Target, cache: &mut HeurCache) -
     };
     let tables_probe = &heur.tables;
     for &(color, role, sq) in &caged_gone {
-        // It must have been captured where it stood.
         let mut reachable = false;
         for s in sb.by_color(!color) {
             let r = sb.role_at(s).unwrap();
@@ -369,7 +348,6 @@ pub(crate) fn analyze_with(start: &Chess, tgt: &Target, cache: &mut HeurCache) -
         }
     }
 
-    // --- Pawn structure: minimum captures needed to change files.
     for color in Color::ALL {
         let c = ci(color);
         let p = Piece { color, role: Role::Pawn };
@@ -439,7 +417,6 @@ pub(crate) fn analyze_with(start: &Chess, tgt: &Target, cache: &mut HeurCache) -
         };
     }
 
-    // --- Heuristic lower bound; also catches pieces that can't reach their squares.
     for color in Color::ALL {
         let a = heur.compute_assign(sb, start.castles(), color);
         if a >= INF {

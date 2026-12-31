@@ -430,7 +430,7 @@ Tests:
 (cd tests/ui && node engine.mjs)                   # engine builds, threads, the service worker, cloud analysis
 (cd tests/ui && node imports.mjs <user> <game id>) # importing from chess.com and lichess
 (cd tests/ui && node training.mjs)                 # review, puzzles, lessons, progress
-(cd tests/ui && node training2.mjs)                # coach, threats, Maia, reasons, drills, streak, cycles, openings, lichess sign-in
+(cd tests/ui && node training2.mjs)                # coach, threats, Maia, reasons, drills, streak, cycles, openings, lichess sign-in, selection
 (cd tests/ui && node library.mjs)                  # My games against a stand-in chess.com (about 15 s)
 (cd tests/ui && node many.mjs)                     # Review many games from a zip, and the tab menus (about 40 s)
 (cd tests/ui && node names.mjs)                    # checkmate patterns and opening names, no browser (0.2 s)
@@ -451,7 +451,7 @@ games are cached in `tests/search/out/solver-cache.json`, so a re-run spends its
 a better move found and a mistake kept and solved as a puzzle), rated, themed and Rush puzzles (a miss
 included), lessons (a slip, a take-back, a win, a draw held, a pattern lesson's puzzles), and Progress for a
 chess.com player. `node training.mjs [username] [game id] [review|puzzles|lessons|progress …]`; about 35 seconds.
-`training2.mjs` does the same for the newer features, eight browsers at once: coach mode warning before Nxe5
+`training2.mjs` does the same for the newer features, nine browsers at once: coach mode warning before Nxe5
 (naming the blunder, the opponent's best reply and the better move) and taking it back, stepping through the
 coach's lines on the board, its verdict after a good move, its notes on the opponent's reply, *Which piece?* and
 Stockfish's best lines (three different moves), threats, Maia answering 1.e4, a blunder explained in words with
@@ -459,8 +459,9 @@ its lines (and the top three lines filled in on request), clicking into a line a
 report's move-type table,
 the review switching to a newly played game, moves copied from Play, Set up and Review, a pasted move list with
 its piece letters missing read and reviewed, key-move stepping and the move-list setting, all eight drills, Streak and a
-Woodpecker set of 50, a convert-the-win position, the opening trainer, and the lichess sign-in round trip
-against a stand-in lichess (no account needed). Puppeteer's request interception stalls Web Workers now and
+Woodpecker set of 50, a convert-the-win position, the opening trainer, the lichess sign-in round trip
+against a stand-in lichess (no account needed), and a selected piece keeping its move dots while the engine
+redraws the board (then moving by tap, and by a drag with a redraw in the middle of it). Puppeteer's request interception stalls Web Workers now and
 then, so the tests intercept chess.com only before an engine starts.
 
 `library.mjs` tests My games against a stand-in chess.com with 100 made-up games over four months, so it needs

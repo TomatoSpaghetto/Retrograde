@@ -143,10 +143,12 @@ export class Board {
   }
 
   setFen(fen, { lastMove = null, check = null, animate = true } = {}) {
-    this.setMap(placementToMap(fen), { animate });
+    const map = placementToMap(fen);
+    const same = map.size === this.map.size && [...map].every(([sq, p]) => this.map.get(sq) === p);
+    this.setMap(map, { animate });
     this.lastMove = lastMove;
     this.check = check;
-    this.selected = null;
+    if (!same) this.selected = null;
     this.paintSquares();
   }
 
@@ -186,8 +188,14 @@ export class Board {
 
   setLegal(movable) {
     this.movable = movable;
-    this.selected = null;
+    if (this.selected && !this.canPick(this.selected)) this.selected = null;
     this.paintSquares();
+  }
+
+  canPick(sq) {
+    const p = this.map.get(sq);
+    const m = this.movable;
+    return !!(p && m && m.dests.get(sq)?.length && (m.color === 'both' || (isWhite(p) ? 'w' : 'b') === m.color));
   }
 
   setMarks(marks) { this.marks = marks || {}; this.paintSquares(); }
@@ -276,10 +284,7 @@ export class Board {
     if (this.mode !== 'play' || !this.movable) { this.onSquareClick?.(sq); return; }
     e.preventDefault();
     if (this.selected && this.tryMove(this.selected, sq)) return;
-    const p = this.map.get(sq);
-    const canMove = p && this.movable.dests.get(sq)?.length &&
-      (this.movable.color === 'both' || (isWhite(p) ? 'w' : 'b') === this.movable.color);
-    if (!canMove) { this.selected = null; this.paintSquares(); return; }
+    if (!this.canPick(sq)) { this.selected = null; this.paintSquares(); return; }
     const wasSelected = this.selected === sq;
     this.selected = sq;
     this.paintSquares();

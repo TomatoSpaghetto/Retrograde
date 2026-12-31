@@ -79,7 +79,7 @@ export function splitPgn(text) {
   return String(text).split(/\r?\n\s*\r?\n(?=\[Event )/).map((g) => g.trim()).filter(Boolean);
 }
 
-function fromChesscom(g) {
+export function fromChesscom(g) {
   return {
     pgn: g.pgn, site: 'chess.com', url: g.url,
     white: g.white?.username || '?', black: g.black?.username || '?',

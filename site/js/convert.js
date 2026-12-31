@@ -10,6 +10,18 @@ export function convertCards() {
 }
 function saveCards(cards) { try { localStorage.setItem(KEY, JSON.stringify(cards.slice(-80))); } catch {} }
 
+export function addConvertCards(list) {
+  const cards = convertCards();
+  let added = 0;
+  for (const c of list) {
+    if (cards.some((x) => x.id === c.id)) continue;
+    cards.push({ ...c, added: Date.now(), tries: 0, done: false });
+    added++;
+  }
+  if (added) saveCards(cards);
+  return added;
+}
+
 export function collectFromReview(res, { title, url, result }) {
   const me = res.me;
   if (!me || !result || result === '*') return 0;

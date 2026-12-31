@@ -2,9 +2,32 @@
 
 A chess web app, written in Rust (compiled to WebAssembly) with a thin HTML/JS front end.
 
+The tab row has **Set up** and **Play**, then three menus: **Games** (Review, Review many games, My games,
+Progress), **Train** (today's plan, lessons and drills; Puzzles) and **Search** (How did we get here?, A → B).
+The menus open on click, tap or the arrow keys, and close with Escape.
+
+Layout:
+- **Desktop:** the header, the board and the controls under it stay on screen, and the side panel scrolls on its
+  own, with Review's Report / Move by move switch pinned at its top. My games, Review many games and the
+  Training list get a wide panel beside a smaller board, and Progress uses the full width.
+- **Phones:** the sections sit in a bar at the bottom, and their menus open above it. The board fills the width
+  and is sized so it and its controls fit on screen. In Play, Review (move by move), Puzzles, lessons and Edit
+  board, it stays pinned at the top while the rest scrolls (on phones at least 700 px tall). On My games, Review
+  many games, Progress and the Training list the board is hidden until you open a game or a mistake, and it
+  then slides up as a sheet with a close button (or tap outside it, or press Escape).
+- **Controls that stay put:** under the board, the status sits on its own line and First, Back, Forward, Last and
+  Flip keep the same places on every move. In Review two more buttons there jump to the previous and next key
+  move (Shift+← and Shift+→ on a keyboard). Review's buttons for the current move (Retry, Best move, Play from
+  here) are always in the same three slots and are greyed out when they don't apply.
+- Settings, set up and source options fold into one line once they're done with: Play's opponent, colour and
+  strength, Review's game and depth, and A → B's options. **Change** opens them again.
+- **Nothing is lost by a mis-tap:** reviewing the same game again keeps the current review on screen, and
+  usable, until the new one is ready (Stop keeps the old one). **New game** in Play shows an **Undo** for a few
+  seconds.
+
 - **Set up a position** from a screenshot (chess.com, lichess, other sites, books), a photo of a real board (beta), a move list / PGN / FEN (read leniently, see *Pasting moves* below), by placing pieces on an editor board, or by **importing a game**: paste a chess.com or lichess game link (or a lichess study), or type a chess.com username to pick one of their recent games.
 - **Play on** from that position against Stockfish 19 (beginner levels, Elo 1400 to 3000, or full strength with the thinking time you choose), against **Maia**, a human-like bot that plays the moves lichess players rated 1100 to 1900 really play, or both sides yourself, with an eval bar, best-move arrow, up to five engine lines searched as deep as you like, hints, and lichess's cloud analysis and endgame tablebases. **Coach me** turns on a coach that works like the review, move by move as you play: while you think it looks at the position and lists what matters (the opponent's threat, a loose piece on either side, "there's a way to win material here", a king that's exposed), with *Which piece?* to mark the piece to move and *Show the best lines* to see Stockfish's three best moves told in words. When you move, it labels the move with the same types as the review (best, great, brilliant, mistake…), says what it does and shows what Stockfish expects next; before a mistake is played it stops you, explains the problem with the opponent's best reply and the better move, and lets you take it back. It also explains each of the opponent's moves, says when one was a slip you can punish, and warns you of what it threatens. Every line it shows can be stepped through on the board. **Show threats** says what the opponent would do if it were their move again. Above the moves, the name of the opening (and variation) you're in updates with every move, and a checkmate is named by its pattern.
-- **Engine settings** (the Stockfish button at the top): the lite or the full NNUE network, threads, hash, analysis depth, and how deeply games are graded and searched.
+- **Settings** (the Stockfish button at the top): the board colours, the lite or the full NNUE network, threads, hash, analysis depth, and how deeply games are graded and searched.
 - **Review** a game (from Set up, from Play, or pasted straight into the Review tab): Stockfish labels every move
   with the same move types as chess.com's Game Review: **brilliant**, **great**, **tricky**, **best**,
   **excellent**, **good**, **book**, **inaccuracy**, **mistake**, **miss** and **blunder** (plus *forced* for the
@@ -43,6 +66,50 @@ A chess web app, written in Rust (compiled to WebAssembly) with a thin HTML/JS f
 - **Copy moves**: Play, Set up, Review and the search results each have a button that copies the moves in order
   as plain numbered text (`1. e4 e5 2. Nf3 Nc6`), with the starting FEN on the line before when the game didn't
   start from the usual position.
+- **My games** saves every game from a chess.com account in your browser: type the username and press *Save all
+  games*. It goes through the account's monthly archives newest first (about 25 requests for two years of games),
+  waits and carries on when chess.com asks it to slow down, and can be stopped and resumed, even after closing the
+  page; *Update* later fetches only what's new. The games then stay in the browser (in IndexedDB, with the browser
+  asked to keep the site's data) until you remove them, and you can:
+  * browse them newest or oldest first, filtered by account, speed, result, colour, year, opponent or opening,
+    with won/drawn/lost totals for what's shown;
+  * pick one to see it on the board and step through it with the arrow keys, then *Review* it, open it in Set up,
+    copy its PGN, or open it on chess.com;
+  * download them as one **zip** with a PGN file for each game, numbered from the most recent
+    (`0001 2026-12-29 White 1065 vs Black 1060 - Won.pgn`: the date, both players with their ratings in that
+    game, and how it went for you), each file dated when its game ended, plus all the games in one PGN file;
+    or as a single PGN file, newest first; or as a backup file with everything chess.com's archive has (clocks,
+    chess.com's accuracy, ratings). Filtered games download on their own too;
+  * add games from a PGN file (from any site), a zip of PGN files (such as the one above) or a backup, which
+    also restores a library in another browser. Games already saved are skipped.
+
+  Progress can then use **All saved games** instead of the last few months.
+- **Review many games** reviews as many of your games as you like and turns the mistakes into a training plan.
+  The games come from My games or from files: a zip of PGN files (such as the one My games downloads), PGN files
+  from any site or a backup, added with the button or dropped on the page (they're saved in My games too). Pick
+  whose games, which ones (all, the newest 100 to 2,000, or one year) and how deep. There's no limit on the number
+  of games. Before you start, it times Stockfish on your computer and says how long the review will take (for
+  example about three hours for 3,500 games at Fast depth with two copies of Stockfish; more cores mean more
+  copies and less time), and while it runs it shows how many games are done and how long is left. It can be
+  stopped and carried on later, even after closing the page: each game's review is kept in the browser, so only
+  the games not yet reviewed at that depth are done next time, and the plan fills in as games are done. Fast
+  depth (50,000 nodes a move) agrees with Quick on 90% of move labels and finds almost the same mistakes; the
+  deeper settings mostly sharpen the brilliant and great moves. A copy of Stockfish that stops answering is
+  restarted, and a game it keeps failing on is skipped. The page then shows:
+  * **Your training plan**: your average accuracy (and your opponents'), blunders, mistakes and misses per game,
+    your accuracy month by month, and up to five things to work on, costliest first: the kinds of mistakes you
+    make most (pieces left hanging, forks, missed mates and wins, threats ignored, slow moves with no tactic
+    behind them), mistakes when short of time, winning positions that slipped away, the opening or the endgame,
+    each with a tip and a way to practise it (puzzles of that theme, the positions in My mistakes, convert the
+    win, the opening trainer, endgame lessons);
+  * where the points go: mistakes by kind, by phase, by time left on the clock and by speed, how each opening
+    scores, positions in the opening where you keep making the same mistake, and how often a winning position
+    became a win;
+  * **Learn from the mistakes**: every mistake, miss and blunder, the ones you've made more than once first and
+    then the costliest, each on a small board (your move in red, the better one in green) with why it was a
+    mistake and the better move. Filter them by kind, phase, type or time left, show one on the big board, open
+    its game in Review at that move (straight away, as the evaluations are kept), or add them to My mistakes to
+    practise with spaced repetition.
 - **Puzzles** from lichess's full database of 6 million (read on demand, nothing stored in this site): rated
   puzzles at your own puzzle rating (Glicko-2, kept in the browser), 24 themes, Rush against the clock, and
   **My mistakes**: positions from your reviewed games, brought back by spaced repetition, **Streak** (puzzles get
@@ -128,6 +195,9 @@ site/
   js/settings.js                 engine settings, kept in the browser
   js/cloud.js                    lichess cloud evaluations and endgame tablebases
   js/imports.js                  games from chess.com and lichess links and usernames
+  js/library.js                  My games: every game of a chess.com account saved in the browser, browsed and downloaded
+  js/zip.js                      zip files written and read in the browser (deflate with CompressionStream)
+  js/many.js                     Review many games: reviews kept per game, the training plan and the mistakes list
   js/review.js                   game review (report, move by move, graphs, retry, reasons, threats, mistakes to puzzles)
   js/classify.js                 the move types (brilliant to blunder) and the sacrifice test
   js/explain.js                  what a move does, Stockfish's lines told in words, notes on a position
@@ -225,6 +295,9 @@ cd site && python3 -m http.server 8765
   `stockfish-19-lite-wasm` package on jsDelivr (the same bytes, base64-encoded in a script), checks its
   SHA-256 against the official build before running it, and loads the engine script from unpkg. Only the lite
   single-threaded build is available that way.
+- An engine that doesn't answer within 20 seconds of starting (then 40 and 80; two, four and eight minutes for
+  the full network) is started again, up to three tries in all. One that stops working mid-search, or takes far
+  longer than its node or time limit allows, is restarted and the search is repeated, twice at most.
 
 ### Importing games
 
@@ -358,6 +431,8 @@ Tests:
 (cd tests/ui && node imports.mjs <user> <game id>) # importing from chess.com and lichess
 (cd tests/ui && node training.mjs)                 # review, puzzles, lessons, progress
 (cd tests/ui && node training2.mjs)                # coach, threats, Maia, reasons, drills, streak, cycles, openings, lichess sign-in
+(cd tests/ui && node library.mjs)                  # My games against a stand-in chess.com (about 15 s)
+(cd tests/ui && node many.mjs)                     # Review many games from a zip, and the tab menus (about 40 s)
 (cd tests/ui && node names.mjs)                    # checkmate patterns and opening names, no browser (0.2 s)
 (cd tests/ui && node run-all.mjs)                  # all of the above, three at a time, failures rerun on their own
 (cd tests/search && node bench.mjs --time 60)      # search quality on world-championship and TCEC positions
@@ -387,6 +462,25 @@ its piece letters missing read and reviewed, key-move stepping and the move-list
 Woodpecker set of 50, a convert-the-win position, the opening trainer, and the lichess sign-in round trip
 against a stand-in lichess (no account needed). Puppeteer's request interception stalls Web Workers now and
 then, so the tests intercept chess.com only before an engine starts.
+
+`library.mjs` tests My games against a stand-in chess.com with 100 made-up games over four months, so it needs
+no network: saving them all (with a rate limit on the way), the filters and paging, picking a game and stepping
+through it, reviewing it, the downloads (the zip checked with Python's `zipfile`: every game, numbered newest
+first, named and dated right; the PGN read back game by game; the backup), Progress from the saved games with
+the network shut off, stopping, reloading and resuming without fetching finished months again, updating, removing
+and restoring from the PGN and the backup, and an unknown player.
+
+`many.mjs` tests Review many games with a zip of made-up games (three of them the same opening blunder) and no
+network: reading the zip (each game once, for the right player), the time estimate, a full run at Fast depth with
+every review kept, the plan and tables, the opening blunder found as a repeated mistake and drawn on the board,
+adding positions to My mistakes, opening a game in Review at the mistake straight away, stopping a deeper run and
+carrying on, the plan after a reload, the tab menus by keyboard and mouse, and screenshots on desktop and phone.
+All the tests open pages through `tabs.mjs`, which opens a menu first when the page is in one.
+
+`look.mjs <label>` isn't a test: it fills every page with real content (a reviewed game, a library of games, a
+training plan, a game in progress) and saves screenshots of each at desktop, laptop and phone sizes to
+`out/look/<label>/`, plus dark-mode, board-sheet and menu shots, for checking the layout by eye. Other sizes:
+`SIZES=desktop,laptop,tablet,phone,small node look.mjs <label>`.
 
 `run-all.mjs` runs every suite, three at a time by default (`--jobs N`), and reruns a failed suite's failed
 steps on their own afterwards, which tells a real failure from one caused by several engines sharing too few

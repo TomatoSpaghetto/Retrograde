@@ -629,7 +629,7 @@ export function createTrainer(ctx) {
       intro.innerHTML = all
         ? `<p class="field-note">${due ? `<b>${due}</b> of your ${all} positions ${due === 1 ? 'is' : 'are'} due.` : `Nothing due right now (${all} position${all === 1 ? '' : 's'} saved).`} Right answers come back later each time; misses come back in ten minutes.</p>
            ${T.cur ? '' : `<div class="row">${due ? '<button class="primary" data-pz="next">Start</button>' : '<button data-pz="anyway">Practise them anyway</button>'}</div>`}`
-        : '<p class="field-note">No positions yet. Review a game (Review tab), then press <b>Add to My mistakes</b>: every mistake and blunder becomes a puzzle here.</p>';
+        : '<p class="field-note">No positions yet. Review a game, then press <b>Add to My mistakes</b>: every mistake and blunder becomes a puzzle here.</p><div class="row"><button data-goto-tab="review">Review a game</button><button data-goto-tab="many">Review many games</button></div>';
     } else if (T.mode === 'streak') {
       const S = T.streak;
       const best = ctx.store.get('streakBest', 0);
@@ -731,6 +731,7 @@ export function createTrainer(ctx) {
     T.drill = null;
     T.cur = null;
     T.error = null;
+    T.loading = false;
     T.strip = [];
     ctx.setSeg('pzMode', 'mode', m);
     say('', '');

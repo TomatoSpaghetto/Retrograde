@@ -201,6 +201,9 @@ export class Engine {
     this.seq = 0;
     this.stopped = false;
     this.gen = 0;
+    this.crashes = 0;
+    this.crashedGen = -1;
+    this.lastCrash = null;
   }
 
   start() {
@@ -215,9 +218,11 @@ export class Engine {
       } catch (err) { reject(err); return; }
       if (gen !== this.gen) { reject(new Error('cancelled')); return; }
       const want = { ...DEFAULT_PROFILE, ...(typeof this.profile === 'function' ? this.profile() : this.profile) };
-      let fell = false;
+      let fell = false, up = false, slow = null;
       const failed = (msg) => {
+        if (up) { if (gen === this.gen) this.crash(msg); return; }
         if (fell) return;
+        clearTimeout(slow);
         if (build.net === 'full' && gen === this.gen) {
           fell = true;
           this.worker?.terminate();
@@ -238,37 +243,55 @@ export class Engine {
         }
         if (gen !== this.gen) { reject(new Error('cancelled')); return; }
       }
-      this.build = build;
-      this.worker = make(build);
-      this.listeners.clear();
-      this.uciOptions = {};
-      this.worker.onmessage = (e) => {
-        const line = typeof e.data === 'string' ? e.data : String(e.data ?? '');
-        for (const fn of [...this.listeners]) fn(line);
-      };
-      this.worker.onerror = (e) => failed(e.message || 'Stockfish failed to load');
-      this.listeners.add((line) => { if (line.startsWith('retrograde-error ')) failed(line.slice(17)); });
-      this.waitFor((l) => l === 'uciok', () => this.send('uci'), (l) => {
-        const m = /^option name (.+?) type (\w+)(?: default (\S*))?(?: min (-?\d+))?(?: max (-?\d+))?/.exec(l);
-        if (m) this.uciOptions[m[1]] = { type: m[2], def: m[3], min: m[4] != null ? +m[4] : null, max: m[5] != null ? +m[5] : null };
-      })
-        .then(() => {
-          const clamp = (name, v) => {
-            const o = this.uciOptions[name];
-            return Math.max(o?.min ?? 1, Math.min(o?.max ?? v, v));
-          };
-          const hash = clamp('Hash', want.hash || 32);
-          this.send(`setoption name Hash value ${hash}`);
-          this.options.Hash = hash;
-          if (build.multi) {
-            const threads = clamp('Threads', build.threads);
-            this.send(`setoption name Threads value ${threads}`);
-            this.options.Threads = threads;
-            build.threads = threads;
-          }
-          return this.isReady();
+      let boots = 0;
+      const boot = () => {
+        boots++;
+        this.worker?.terminate();
+        this.build = build;
+        const worker = make(build);
+        this.worker = worker;
+        this.listeners.clear();
+        this.uciOptions = {};
+        this.options = {};
+        worker.onmessage = (e) => {
+          if (this.worker !== worker) return;
+          const line = typeof e.data === 'string' ? e.data : String(e.data ?? '');
+          for (const fn of [...this.listeners]) fn(line);
+        };
+        worker.onerror = (e) => { if (this.worker === worker) failed(e.message || 'Stockfish failed to load'); };
+        this.listeners.add((line) => { if (line.startsWith('retrograde-error ')) failed(line.slice(17)); });
+        clearTimeout(slow);
+        slow = setTimeout(() => {
+          if (up || gen !== this.gen || this.worker !== worker) return;
+          if (boots < 3) boot(); else failed('Stockfish didn\'t start');
+        }, (build.net === 'full' ? 120000 : 20000) * 2 ** (boots - 1));
+        this.waitFor((l) => l === 'uciok', () => this.send('uci'), (l) => {
+          const m = /^option name (.+?) type (\w+)(?: default (\S*))?(?: min (-?\d+))?(?: max (-?\d+))?/.exec(l);
+          if (m) this.uciOptions[m[1]] = { type: m[2], def: m[3], min: m[4] != null ? +m[4] : null, max: m[5] != null ? +m[5] : null };
         })
-        .then(() => (gen === this.gen ? resolve() : reject(new Error('cancelled'))), reject);
+          .then(() => {
+            const clamp = (name, v) => {
+              const o = this.uciOptions[name];
+              return Math.max(o?.min ?? 1, Math.min(o?.max ?? v, v));
+            };
+            const hash = clamp('Hash', want.hash || 32);
+            this.send(`setoption name Hash value ${hash}`);
+            this.options.Hash = hash;
+            if (build.multi) {
+              const threads = clamp('Threads', build.threads);
+              this.send(`setoption name Threads value ${threads}`);
+              this.options.Threads = threads;
+              build.threads = threads;
+            }
+            return this.isReady();
+          })
+          .then(() => {
+            if (this.worker !== worker) return;
+            clearTimeout(slow);
+            if (gen === this.gen) { up = true; resolve(); } else reject(new Error('cancelled'));
+          }, (err) => { clearTimeout(slow); reject(err); });
+      };
+      boot();
     });
     return this.ready;
   }
@@ -303,13 +326,33 @@ export class Engine {
     this.send('stop');
   }
 
+  crash(msg) {
+    this.crashes++;
+    this.lastCrash = msg;
+    this.crashedGen = this.gen;
+    const queue = this.queue;
+    this.terminate();
+    this.queue = queue;
+  }
+
   go(fen, limits = {}, onInfo) {
     const my = ++this.seq;
     if (!limits.keep) this.stop();
-    const run = async () => {
-      const gen = this.gen;
-      const gone = { best: null, lines: [], stopped: true };
+    const gone = { best: null, lines: [], stopped: true };
+    const budget = limits.infinite ? 0 : limits.nodes ? 30000 + limits.nodes / 5 : limits.movetime ? 30000 + limits.movetime * 3 : 0;
+    let dog = null;
+    const attempt = async () => {
+      for (let tries = 0; ; tries++) {
+        const gen = this.gen;
+        let r;
+        try { r = await run(gen); } finally { clearTimeout(dog); dog = null; }
+        if (r !== gone || this.crashedGen !== gen || tries >= 2 || !(limits.keep || my === this.seq)) return r;
+      }
+    };
+    const run = async (gen) => {
       await this.start();
+      if (gen !== this.gen) return gone;
+      if (budget) dog = setTimeout(() => { if (gen === this.gen) this.crash('Stockfish stopped answering'); }, budget);
       if (my !== this.seq && !limits.keep) return { best: null, lines: [], skipped: true };
       if (limits.options) await this.setOptions(limits.options);
       await this.setOptions({ MultiPV: limits.multipv || 1 });
@@ -355,7 +398,7 @@ export class Engine {
       });
       return { best: best && best !== '(none)' ? best : null, lines: out, stopped: this.stopped };
     };
-    const p = this.queue.then(run, run);
+    const p = this.queue.then(attempt, attempt);
     this.queue = p.catch(() => {});
     return p;
   }

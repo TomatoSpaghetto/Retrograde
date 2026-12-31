@@ -28,7 +28,9 @@ export function summarize(games, username) {
     const theirs = white ? g.black : g.white;
     const res = mine.result;
     const score = res === 'win' ? 1 : DRAWS.has(res) ? 0.5 : 0;
-    const h = pgnHeaders(g.pgn || '');
+    const pgn = g.pgn || '';
+    const cut = pgn.search(/\n\s*\n/);
+    const h = pgnHeaders(cut > 0 ? pgn.slice(0, cut) : pgn);
     rows.push({
       t: (g.end_time || 0) * 1000, cls: g.time_class, color: white ? 'w' : 'b', rating: mine.rating, opp: theirs.rating,
       score, res, oppRes: theirs.result, opening: openingFamily(openingName(h)),
@@ -71,7 +73,8 @@ export function rhythm(rows) {
     return m;
   };
   const times = by((r) => slot(new Date(r.t).getHours()));
-  const days = by((r) => new Date(r.t).toLocaleDateString(undefined, { weekday: 'long' }));
+  const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
+  const days = by((r) => weekday.format(r.t));
   let run = 0;
   const after = { 0: { n: 0, s: 0 }, 1: { n: 0, s: 0 }, 2: { n: 0, s: 0 } };
   for (let i = 0; i < rows.length; i++) {
@@ -89,8 +92,9 @@ export async function theory(rows, parse) {
   if (!book) return null;
   const byOpening = new Map();
   const leaves = new Map();
-  let total = 0, n = 0;
+  let total = 0, n = 0, i = 0;
   for (const r of rows) {
+    if (++i % 150 === 0) await new Promise((res) => setTimeout(res, 0));
     const p = parse(r.pgn);
     if (!p) continue;
     let fen = p.start_fen, k = 0;
@@ -191,12 +195,20 @@ export function createProgress(ctx) {
     note.className = 'field-note';
     note.textContent = 'Getting your games…';
     try {
-      const games = await chesscomHistory(user, { months: +$('progMonths').value, signal: ctl.signal, onStatus: (m) => { if (P.ctl === ctl) note.textContent = m; } });
+      const saved = $('progMonths').value === 'all';
+      const games = saved ? await ctx.savedGames(user) : await chesscomHistory(user, { months: +$('progMonths').value, signal: ctl.signal, onStatus: (m) => { if (P.ctl === ctl) note.textContent = m; } });
       if (P.ctl !== ctl) return;
+      if (saved && !games.length) {
+        P.data = null;
+        note.className = 'field-note warn';
+        note.innerHTML = `No saved games for ${esc(user)} yet. Save them in <button class="linkish" data-pg-games>My games</button> first.`;
+        render();
+        return;
+      }
       P.data = summarize(games, user);
       P.user = user;
       P.theory = null;
-      note.textContent = P.data.rows.length ? `${P.data.rows.length} games.` : `No standard chess games for ${user} in that time.`;
+      note.textContent = P.data.rows.length ? `${P.data.rows.length.toLocaleString()} ${saved ? 'saved games' : 'games'}.` : `No standard chess games for ${user} in that time.`;
       render();
       theory(P.data.rows, ctx.parseMoves).then((t) => { if (P.data && P.user === user) { P.theory = t; render(); } }).catch(() => {});
     } catch (err) {
@@ -320,6 +332,7 @@ export function createProgress(ctx) {
       const b = e.target.closest('[data-pg-theme]');
       if (b) ctx.practiseTheme(b.dataset.pgTheme);
     });
+    $('progNote').addEventListener('click', (e) => { if (e.target.closest('[data-pg-games]')) ctx.setTab('games'); });
   }
 
   return { bind, onShow };

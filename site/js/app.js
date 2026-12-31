@@ -4,7 +4,9 @@ import { PIECES } from './pieces.js';
 import { Engine, LEVELS, THINK_TIMES, levelLimits, formatEval, winPct, BUILDS, engineAvailability, onEngineDownload } from './engine.js';
 import { engineSettings, updateEngineSettings, onEngineSettings, GRADES, gradeNodes } from './settings.js';
 import { cloudEval, tablebase, tablebaseEval, tablebaseText, pieceCount } from './cloud.js';
-import { importGames, looksLikeGameLink, parseImport } from './imports.js';
+import { importGames, looksLikeGameLink, parseImport, fromChesscom } from './imports.js';
+import { createLibrary } from './library.js';
+import { createMany } from './many.js';
 import { Grader } from './grader.js';
 import { EvalCache } from './evals.js';
 import { GuidedSearch } from './guide.js';
@@ -120,13 +122,40 @@ function moveListHtml(startFen, moves, curPly) {
   return html;
 }
 
-function toast(msg) {
+function toast(msg, { action = null, onAction = null, ms = 2600 } = {}) {
   const t = $('toast');
   t.textContent = msg;
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = action;
+    b.addEventListener('click', () => { clearTimeout(toast.t); t.classList.remove('show', 'act'); onAction?.(); });
+    t.append(b);
+  }
+  t.classList.toggle('act', !!action);
   t.classList.add('show');
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => t.classList.remove('show'), 2600);
+  toast.t = setTimeout(() => t.classList.remove('show', 'act'), action ? Math.max(ms, 7000) : ms);
 }
+
+const phoneLayout = matchMedia('(max-width:699px)');
+function showStage(opts = {}) {
+  const st = document.querySelector('.stage');
+  if (!phoneLayout.matches || !st) return;
+  if (!document.body.classList.contains('stage-open') && getComputedStyle(st).display !== 'none') return;
+  const head = $('stageHead');
+  head.querySelector('.stage-title').textContent = opts.title || '';
+  head.querySelector('.stage-acts').replaceChildren(...(opts.actions || []).map((a) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = a.label;
+    if (a.primary) b.className = 'primary';
+    b.addEventListener('click', () => { closeStage(); a.run(); });
+    return b;
+  }));
+  document.body.classList.add('stage-open');
+}
+function closeStage() { document.body.classList.remove('stage-open'); }
 
 function copyMoves(start, sans) {
   if (!sans?.length) { toast('No moves to copy yet'); return; }
@@ -148,16 +177,18 @@ function setSeg(segId, attr, value) {
   for (const b of $$(`#${segId} button`)) b.setAttribute('aria-selected', String(b.dataset[attr] === value));
 }
 
-const TABS = ['setup', 'play', 'review', 'puzzles', 'lessons', 'progress', 'trace', 'path'];
-const OWN_ORIENT = new Set(['review', 'puzzles', 'lessons']);
+const TABS = ['setup', 'play', 'review', 'many', 'games', 'puzzles', 'lessons', 'progress', 'trace', 'path'];
+const OWN_ORIENT = new Set(['review', 'many', 'games', 'puzzles', 'lessons']);
 const orientationFor = (t) => (OWN_ORIENT.has(t) ? S.orient[t] || S.orientation : S.orientation);
-let review = null, trainer = null, lessons = null, progress = null, coach = null;
+let review = null, trainer = null, lessons = null, progress = null, coach = null, library = null, many = null;
 
 function setTab(t, { push = true } = {}) {
   if (!TABS.includes(t)) t = 'setup';
   if (S.tab === 'puzzles' && t !== 'puzzles') trainer?.onHide();
   S.tab = t;
-  for (const b of $$('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === t));
+  document.body.dataset.page = t;
+  closeStage();
+  markTabs(t);
   for (const p of $$('[data-pane]')) p.hidden = p.dataset.pane !== t;
   if (push && location.hash !== '#' + t) history.replaceState(null, '', '#' + t);
   if (t === 'play' && !S.game) newGame();
@@ -169,12 +200,76 @@ function setTab(t, { push = true } = {}) {
   if (t === 'puzzles') trainer?.onShow();
   if (t === 'lessons') lessons?.onShow();
   if (t === 'progress') progress?.onShow();
+  if (t === 'games') library?.onShow();
+  if (t === 'many') many?.onShow();
   render();
   analyze();
 }
 
+function markTabs(t) {
+  for (const b of $$('#tabs [data-tab]')) {
+    if (b.dataset.tab === t) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
+  for (const g of $$('#tabs .tab-group')) g.classList.toggle('on', !!g.querySelector(`[data-tab="${t}"]`));
+}
+
+function closeMenus(except = null) {
+  for (const g of $$('#tabs .tab-group')) {
+    if (g === except) continue;
+    g.querySelector('.tab-menu').hidden = true;
+    g.querySelector('.tab-menu-btn').setAttribute('aria-expanded', 'false');
+  }
+}
+
+function openMenu(g, focus = null) {
+  closeMenus(g);
+  const menu = g.querySelector('.tab-menu');
+  menu.hidden = false;
+  g.querySelector('.tab-menu-btn').setAttribute('aria-expanded', 'true');
+  const items = [...menu.querySelectorAll('[role=menuitem]')];
+  const at = focus === 'last' ? items.length - 1 : focus === 'current' ? Math.max(0, items.findIndex((x) => x.dataset.tab === S.tab)) : 0;
+  if (focus) items[at]?.focus({ preventScroll: true });
+}
+
+function bindMenus() {
+  const nav = $('tabs');
+  nav.addEventListener('click', (e) => {
+    const item = e.target.closest('[data-tab]');
+    if (item) { closeMenus(); setTab(item.dataset.tab); return; }
+    const btn = e.target.closest('.tab-menu-btn');
+    if (!btn) return;
+    const g = btn.closest('.tab-group');
+    if (g.querySelector('.tab-menu').hidden) openMenu(g, e.detail === 0 ? 'current' : null); else closeMenus();
+  });
+  nav.addEventListener('keydown', (e) => {
+    const g = e.target.closest('.tab-group');
+    if (!g) return;
+    const menu = g.querySelector('.tab-menu');
+    const items = [...menu.querySelectorAll('[role=menuitem]')];
+    const i = items.indexOf(document.activeElement);
+    const btn = g.querySelector('.tab-menu-btn');
+    let handled = true;
+    if (e.target === btn && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) openMenu(g, 'current');
+    else if (e.target === btn && e.key === 'ArrowUp') openMenu(g, 'last');
+    else if (i >= 0 && e.key === 'ArrowDown') items[(i + 1) % items.length].focus({ preventScroll: true });
+    else if (i >= 0 && e.key === 'ArrowUp') items[(i - 1 + items.length) % items.length].focus({ preventScroll: true });
+    else if (i >= 0 && e.key === 'Home') items[0].focus({ preventScroll: true });
+    else if (i >= 0 && e.key === 'End') items[items.length - 1].focus({ preventScroll: true });
+    else if (e.key === 'Escape' && !menu.hidden) { closeMenus(); btn.focus({ preventScroll: true }); }
+    else if (i >= 0 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      const groups = [...$$('#tabs .tab-group')];
+      const next = groups[(groups.indexOf(g) + (e.key === 'ArrowRight' ? 1 : groups.length - 1)) % groups.length];
+      openMenu(next, 'current');
+    } else handled = false;
+    if (handled) { e.preventDefault(); e.stopPropagation(); }
+  });
+  nav.addEventListener('focusout', (e) => { if (!nav.contains(e.relatedTarget)) closeMenus(); });
+  document.addEventListener('pointerdown', (e) => { if (!nav.contains(e.target)) closeMenus(); });
+}
+
 function render() {
   if (!board) return;
+  board.root?.classList.remove('idle');
   board.setArrows([]);
   board.setBadges([]);
   $('navs').hidden = true;
@@ -185,6 +280,8 @@ function render() {
   else if (S.tab === 'review') review.renderBoard();
   else if (S.tab === 'puzzles') trainer.renderBoard();
   else if (S.tab === 'lessons') lessons.renderBoard();
+  else if (S.tab === 'games') library.renderBoard();
+  else if (S.tab === 'many') many.renderBoard();
   else if (S.tab === 'progress') renderStatic(S.setupFen, 'Set-up position');
   else if (S.tab === 'trace') renderStatic(S.setupFen, 'Target position');
   else if (S.tab === 'path') {
@@ -442,6 +539,21 @@ function loadImported(g) {
   note.textContent = `${playersText(g)}, ${[g.result, g.speed, dateText(g.date)].filter(Boolean).join(', ')}.${acc} Pick a position below, then search from it.`;
   $('importList').hidden = true;
   snapshot();
+}
+
+function openSavedGame(raw, where = 'review', { ply = null, depth = null, evals = null, view = null } = {}) {
+  const g = fromChesscom(raw);
+  g.site = raw.site || (/lichess\.org/.test(raw.url || '') ? 'lichess' : 'chess.com');
+  if (ply != null) g.ply = ply;
+  if (g.rules && g.rules !== 'chess') { toast('Only standard chess games can be opened here.'); return; }
+  loadImported(g);
+  if (!S.loaded?.meta) return;
+  S.loaded.meta.from = 'games';
+  if (where === 'review') {
+    setTab('review');
+    if (evals && depth && evals.length === S.loaded.moves.length + 1) review.preload(S.loaded.start_fen, S.loaded.moves, evals, depth);
+    review.reviewNow('loaded', { depth: evals ? depth : null, view });
+  } else { setTab('setup'); setSetupSub('moves'); }
 }
 
 function restoreLoaded(text, meta) {
@@ -705,6 +817,10 @@ function gameOver(fen) {
 }
 
 function renderPlay() {
+  const pane = $('playSetup').closest('[data-pane]');
+  const started = S.game.moves.length > 0;
+  if (started !== pane.classList.contains('started')) $('playSetup').open = !started;
+  pane.classList.toggle('started', started);
   const fen = gameFen();
   const inf = info(fen);
   const last = S.game.ply > 0 ? S.game.moves[S.game.ply - 1].u : null;
@@ -1146,6 +1262,16 @@ function syncOpponent() {
   $('sfOpts').hidden = maia;
   $('maiaOpts').hidden = !maia;
   $('maiaElo').value = String(S.maiaElo);
+  syncPlaySummary();
+}
+
+function syncPlaySummary() {
+  const you = `you're ${S.userColor === 'b' ? 'Black' : 'White'}`;
+  const lv = LEVELS[S.level] || LEVELS[3];
+  const pace = S.think && !lv.fixed ? ` · ${S.think / 1000} s a move` : '';
+  $('playSummary').textContent = S.opp === 'none' ? 'Both sides yourself'
+    : S.opp === 'maia' ? `Human-like ${S.maiaElo} · ${you}`
+      : `${lv.full ? 'Stockfish at full strength' : `Stockfish ${lv.label}`} · ${you}${pace}`;
 }
 
 function syncLevel() {
@@ -1158,6 +1284,7 @@ function syncLevel() {
   else if (lv.full) note = `Stockfish at full strength, thinking ${t || '1.5 s'} a move${engineSettings().net === 'full' ? ' with the full network' : ''}. For the strongest play, pick the full network and more threads in the engine settings.`;
   else note = `Stockfish limits itself to about ${lv.elo} Elo, thinking ${t || '1 s'} a move.`;
   $('levelNote').textContent = note;
+  syncPlaySummary();
 }
 
 function autoSearchEngines() {
@@ -1759,7 +1886,7 @@ function sanAt(startFen, sans, i) {
 
 function renderTraceTarget() {
   const inf = info(S.setupFen);
-  $('traceTarget').innerHTML = `${miniBoard(S.setupFen, { orientation: S.orientation, size: 120 })}
+  $('traceTarget').innerHTML = `<span class="trace-mini">${miniBoard(S.setupFen, { orientation: S.orientation, size: 120 })}</span>
     <div style="display:grid;gap:6px"><strong>Target: the position from Set up</strong>
     <span class="muted small">${inf.ok ? turnName(inf.turn) + ' to move' : esc(inf.error)}</span>
     <button class="btn" data-goto-setup style="justify-self:start">Change it</button></div>`;
@@ -1776,9 +1903,11 @@ function renderSlots() {
 
 function nav(where) {
   if (S.tab === 'review' && review.nav(where)) return;
+  if (where === 'prevkey' || where === 'nextkey') return;
   if (S.tab === 'play' && S.coachOn && coach?.C.peek && coach.peekNav(where)) return;
   if (S.tab === 'puzzles' && trainer.nav(where)) return;
   if (S.tab === 'lessons' && lessons.nav(where)) return;
+  if (S.tab === 'games' && library.nav(where)) return;
   if (S.replay && S.replay.owner === S.tab) {
     const g = findGame(S.replay);
     if (!g) return;
@@ -1852,6 +1981,7 @@ function trainingContext(tab) {
     copyMoves,
     status: (t) => { $('status').textContent = t; },
     showNavs: () => { $('navs').hidden = false; },
+    showBoard: showStage,
     setOrientation: (o) => { S.orient[tab] = o; },
     startFen: START, setupFen: () => S.setupFen,
     loadedGame: () => S.loaded, playGame: () => S.game, loadedAt: () => S.loadedAt || 0, playAt: () => S.gameAt || 0,
@@ -1865,6 +1995,10 @@ function trainingContext(tab) {
     lessonProgress,
     gotoSetupMoves: () => { setTab('setup'); setSetupSub('moves'); },
     reviewLoaded: () => { setTab('review'); review.reviewNow('loaded'); },
+    savedGames: (name) => (library ? library.gamesOf(name) : Promise.resolve([])),
+    openGame: (raw, where, opts) => openSavedGame(raw, where, opts),
+    openMany: (acct) => { many?.choose(acct); setTab('many'); },
+    openLesson: (name, arg) => { setTab('lessons'); if (name && name !== 'list') lessons.openSub(name, arg); },
     miniBoard: (fen, o) => miniBoard(fen, { orientation: 'white', ...o }),
     solveRetro,
   };
@@ -1890,14 +2024,12 @@ function renderLichessNote() {
 }
 
 function bindUi() {
-  for (const b of $$('.tabs button')) b.addEventListener('click', () => setTab(b.dataset.tab));
+  bindMenus();
   $('setupSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-sub]'); if (b) setSetupSub(b.dataset.sub); });
-  $('srcSeg').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-src]');
-    if (!b) return;
-    S.src = b.dataset.src;
-    setSeg('srcSeg', 'src', S.src);
+  $('srcPhoto').addEventListener('change', (e) => {
+    S.src = e.target.checked ? 'photo' : 'screenshot';
     if (S.shot) { if (S.src === 'photo') defaultQuad('Drag the four handles onto the corners of the playing area (not the frame), then press Read position.'); else findBoard(); }
+    snapshot();
   });
   $('drop').addEventListener('click', (e) => { if (e.target.tagName !== 'INPUT') $('file').click(); });
   $('file').addEventListener('change', (e) => { loadImageFile(e.target.files[0]); e.target.value = ''; });
@@ -1971,6 +2103,7 @@ function bindUi() {
     } else setTab(t);
   });
   document.addEventListener('click', (e) => { if (e.target.closest('[data-goto-setup]')) setTab('setup'); });
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-goto-tab]'); if (b) setTab(b.dataset.gotoTab); });
 
   $('oppSeg').addEventListener('click', (e) => {
     const b = e.target.closest('[data-opp]');
@@ -1987,12 +2120,13 @@ function bindUi() {
     if (!b) return;
     S.userColor = b.dataset.color;
     setSeg('colorSeg', 'color', S.userColor);
+    syncPlaySummary();
     S.orientation = S.userColor === 'w' ? 'white' : 'black';
     S.playGen++; bot.stop(); S.thinking = false;
     render(); afterMove();
   });
   $('level').addEventListener('input', (e) => { S.level = +e.target.value; syncLevel(); snapshot(); });
-  $('maiaElo').addEventListener('change', (e) => { S.maiaElo = +e.target.value; snapshot(); });
+  $('maiaElo').addEventListener('change', (e) => { S.maiaElo = +e.target.value; syncPlaySummary(); snapshot(); });
   $('thinkTime').addEventListener('change', (e) => { S.think = +e.target.value; syncLevel(); snapshot(); });
   bindEngineDialog();
   for (const [id, key] of [['evalOn', 'evalOn'], ['arrowOn', 'arrowOn'], ['linesOn', 'linesOn']]) {
@@ -2026,7 +2160,11 @@ function bindUi() {
     renderCoach();
     render();
   });
-  $('newGame').addEventListener('click', () => newGameFromSetup());
+  $('newGame').addEventListener('click', () => {
+    const prev = S.game?.moves.length ? { start: S.game.start, moves: S.game.moves.slice(), ply: S.game.ply } : null;
+    newGameFromSetup();
+    if (prev) toast('New game started.', { action: 'Undo', onAction: () => { newGame(prev.start, prev.moves); if (prev.ply !== prev.moves.length) { S.game.ply = prev.ply; render(); } toast('Game restored.'); } });
+  });
   $('takeback').addEventListener('click', takeback);
   $('hint').addEventListener('click', hint);
   $('playMoves').addEventListener('click', (e) => {
@@ -2092,12 +2230,18 @@ function bindUi() {
   $('navPrev').addEventListener('click', () => nav('prev'));
   $('navNext').addEventListener('click', () => nav('next'));
   $('navLast').addEventListener('click', () => nav('last'));
+  $('navPrevKey').addEventListener('click', () => nav('prevkey'));
+  $('navNextKey').addEventListener('click', () => nav('nextkey'));
   $('boardTheme').addEventListener('change', (e) => { document.documentElement.dataset.board = e.target.value; store.set('boardTheme', e.target.value); });
+  $('stageClose').addEventListener('click', closeStage);
+  document.addEventListener('click', (e) => { if (e.target === document.body && document.body.classList.contains('stage-open')) closeStage(); });
+  phoneLayout.addEventListener('change', () => { if (!phoneLayout.matches) closeStage(); });
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.body.classList.contains('stage-open') && !document.querySelector('dialog[open]')) { closeStage(); return; }
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (e.key === 'ArrowLeft') { nav('prev'); e.preventDefault(); }
-    else if (e.key === 'ArrowRight') { nav('next'); e.preventDefault(); }
+    if (e.key === 'ArrowLeft') { nav(e.shiftKey ? 'prevkey' : 'prev'); e.preventDefault(); }
+    else if (e.key === 'ArrowRight') { nav(e.shiftKey ? 'nextkey' : 'next'); e.preventDefault(); }
     else if (e.key === 'Home') nav('first');
     else if (e.key === 'End') nav('last');
     else if (e.key === 'f' || e.key === 'F') $('flip').click();
@@ -2134,7 +2278,7 @@ function restore(st) {
 }
 
 function syncControls() {
-  setSeg('srcSeg', 'src', S.src);
+  $('srcPhoto').checked = S.src === 'photo';
   setSeg('oppSeg', 'opp', S.opp);
   setSeg('colorSeg', 'color', S.userColor);
   $('engineOpts').hidden = !vsBot();
@@ -2186,11 +2330,15 @@ async function start() {
   trainer = createTrainer(trainingContext('puzzles'));
   lessons = createLessons(trainingContext('lessons'));
   progress = createProgress(trainingContext('progress'));
+  library = createLibrary(trainingContext('games'));
+  many = createMany({ ...trainingContext('many'), library });
   bindUi();
   review.bind();
   trainer.bind();
   lessons.bind();
   progress.bind();
+  library.bind();
+  many.bind();
   restore(store.get('session', null));
   syncEditControls();
   validateSetup();
@@ -2201,7 +2349,7 @@ async function start() {
   finishLichessSignIn().then((r) => { if (r?.ok) toast(`Signed in to lichess${r.user ? ` as ${r.user}` : ''}`); else if (r?.error) toast(r.error); });
   renderEngineChip();
   engineAvailability().then(() => renderEngineChip());
-  window.__retro = { S, W, board, info, analyst, bot, grader, evalCache, engineSettings, updateEngineSettings, review, coach, trainer, lessons, progress, drills: lessons.drills, openings: lessons.openings };
+  window.__retro = { S, W, board, info, analyst, bot, grader, evalCache, engineSettings, updateEngineSettings, review, coach, trainer, lessons, progress, library, many, drills: lessons.drills, openings: lessons.openings };
 }
 
 start();

@@ -107,13 +107,20 @@ export function loadMaia(elo, { signal } = {}) {
     nets.set(elo, (async () => {
       let last;
       for (const url of URLS(elo)) {
+        const ctl = new AbortController();
+        const stop = () => ctl.abort();
+        signal?.addEventListener('abort', stop);
+        const timer = setTimeout(() => ctl.abort(), 45000);
         try {
-          const r = await fetch(url, { signal });
+          const r = await fetch(url, { signal: ctl.signal });
           if (!r.ok) { last = new Error(`${new URL(url).hostname} answered ${r.status}`); continue; }
           return parseNet(await gunzip(await r.arrayBuffer()));
         } catch (err) {
           if (signal?.aborted) throw err;
-          last = err;
+          last = err?.name === 'AbortError' ? new Error(`${new URL(url).hostname} didn't answer in time`) : err;
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', stop);
         }
       }
       throw new Error(`Couldn't download the Maia ${elo} network (${last?.message || 'no answer'}).`);

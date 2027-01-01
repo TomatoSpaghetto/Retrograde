@@ -3,10 +3,14 @@ import { fnv } from './book.js';
 let loading = null;
 export function loadOpeningNames(url = new URL('../book/openings.json', import.meta.url)) {
   if (!loading) {
-    loading = fetch(url)
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 30000);
+    const p = fetch(url, { signal: ctl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => (j?.positions ? new Map(Object.entries(j.positions)) : null))
-      .catch(() => null);
+      .catch(() => null)
+      .then((m) => { clearTimeout(timer); if (!m && loading === p) setTimeout(() => { if (loading === p) loading = null; }, 30000); return m; });
+    loading = p;
   }
   return loading;
 }

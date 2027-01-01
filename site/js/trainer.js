@@ -35,7 +35,7 @@ export function createTrainer(ctx) {
   async function fill({ width = 80, at = target() } = {}) {
     const key = queueKey();
     if (T.queueKey !== key) { T.queue = []; T.queueKey = key; }
-    if (T.fetching) return T.fetching;
+    if (T.fetching && T.fetchingKey === key) return T.fetching;
     const p = (async () => {
       let w = width;
       for (let tries = 0; tries < 3; tries++) {
@@ -48,7 +48,8 @@ export function createTrainer(ctx) {
       }
     })();
     T.fetching = p;
-    try { await p; T.error = null; } catch (err) { T.error = err; throw err; } finally { T.fetching = null; }
+    T.fetchingKey = key;
+    try { await p; } finally { if (T.fetching === p) { T.fetching = null; T.fetchingKey = null; } }
   }
 
   async function nextLichess() {
@@ -61,14 +62,23 @@ export function createTrainer(ctx) {
   }
 
   async function next() {
+    const gen = (T.nextGen = (T.nextGen || 0) + 1);
     T.cur = null;
     T.error = null;
     if (T.mode === 'mistakes') {
       const due = dueCards();
-      const all = puzzleState().cards;
-      const pool = due.length ? due : T.anyway ? all.slice().sort(() => Math.random() - 0.5) : [];
-      if (!pool.length) { T.anyway = false; renderPane(); ctx.render(); return; }
-      beginCard(pool[0]);
+      if (due.length) { beginCard(due[0]); return; }
+      if (T.anyway) {
+        if (!T.anywayList) T.anywayList = puzzleState().cards.map((c) => c.id).sort(() => Math.random() - 0.5);
+        for (let id = T.anywayList.shift(); id; id = T.anywayList.shift()) {
+          const card = puzzleState().cards.find((c) => c.id === id);
+          if (card) { beginCard(card); return; }
+        }
+      }
+      T.anyway = false;
+      T.anywayList = null;
+      renderPane();
+      ctx.render();
       return;
     }
     if (T.mode === 'wood') { nextWood(); return; }
@@ -81,18 +91,18 @@ export function createTrainer(ctx) {
     renderPane();
     try {
       const p = mode === 'rush' ? await nextRush() : mode === 'streak' ? await nextStreak() : await nextLichess();
-      if (T.mode !== mode) return;
+      if (T.mode !== mode || gen !== T.nextGen) return;
       if (!p) throw new PuzzleError('No puzzles came back. Try again.');
       if (mode === 'rush' && !T.rush?.running) return;
       if (mode === 'streak' && !T.streak?.running) return;
       begin(p);
     } catch (err) {
-      if (err?.name === 'AbortError' || T.mode !== mode) return;
+      if (err?.name === 'AbortError' || T.mode !== mode || gen !== T.nextGen) return;
       T.error = err;
       say(esc(err.message || String(err)), 'bad');
       setActions([['retry', 'Try again']]);
     } finally {
-      if (T.mode === mode) { T.loading = false; renderPane(); }
+      if (T.mode === mode && gen === T.nextGen) { T.loading = false; renderPane(); }
     }
   }
 
@@ -185,13 +195,13 @@ export function createTrainer(ctx) {
         const nodes = 120000;
         const best = await compareMove({ after: exp.fen, overAfter: info(exp.fen).outcome, best: { cp: 0 }, nodes });
         const alt = await compareMove({ after: r.fen, overAfter: info(r.fen).outcome, best: best.score, nodes });
-        if (T.cur !== cur) return;
+        if (T.cur !== cur || cur.done || cur.stage !== 'check') return;
         if (chances(alt.score) >= 0.75 && alt.drop < 0.05) {
           say(`${esc(r.san)} works too, but there's a stronger move. Try again.`, 'warn');
           return takeBack(cur, u, 'b-alt', '!');
         }
       } catch {}
-      if (T.cur !== cur) return;
+      if (T.cur !== cur || cur.done || cur.stage !== 'check') return;
     }
     wrong(cur, u, r.san);
   }
@@ -233,7 +243,7 @@ export function createTrainer(ctx) {
       cur.badges = [{ sq: u.slice(2, 4), text: '✗', cls: 'b-wrong' }];
       renderPane();
       ctx.render();
-      setTimeout(() => { if (T.cur === cur) { if (T.rush.strikes >= 3) endRush(); else next(); } }, 650);
+      setTimeout(() => { if (T.cur === cur && T.mode === 'rush' && T.rush?.running) { if (T.rush.strikes >= 3) endRush(); else next(); } }, 650);
       return;
     }
     if (!cur.failed) {
@@ -260,17 +270,18 @@ export function createTrainer(ctx) {
       say('Checking your move…', 'muted');
       try {
         const c = await compareMove({ after: r.fen, overAfter: info(r.fen).outcome, best: card.bestScore, nodes: 200000 });
-        if (T.cur !== cur) return;
+        if (T.cur !== cur || cur.done) return;
         right = c.drop < 0.06;
         note = right ? ` Stockfish rates it about as highly as ${esc(card.bestSan)}.` : ` It leaves ${colorName(cur.solver)} ${Math.round(winPercent(c.score))}% winning chances.`;
       } catch { note = ''; }
     }
-    if (T.cur !== cur) return;
+    if (T.cur !== cur || cur.done) return;
     cur.tried = null;
     if (right) {
       play(u);
       cur.badges = [{ sq: u.slice(2, 4), text: '✓', cls: 'b-right' }];
-      reviewCard(card.id, true);
+      reviewCard(card.id, !cur.hints);
+      if (cur.hints) note += ' You used a hint, so it comes back soon.';
       logActivity('mistakes');
       pushStrip(true, card);
       cur.done = true;
@@ -292,7 +303,8 @@ export function createTrainer(ctx) {
 
   function afterCard() {
     const due = dueCards().length;
-    setActions([['next', due ? `Next (${due} due)` : 'Done'], ['analyse', 'Analyse in Play'], ['remove', 'Remove this one']]);
+    const more = T.anyway && T.anywayList?.length;
+    setActions([['next', due ? `Next (${due} due)` : more ? 'Next' : 'Done'], ['analyse', 'Analyse in Play'], ['remove', 'Remove this one']]);
     renderPane();
     ctx.render();
   }
@@ -443,15 +455,19 @@ export function createTrainer(ctx) {
     if (R.since != null) { R.used += performance.now() - R.since; R.since = null; }
     const want = rushTarget();
     R.queue = R.queue.filter((p) => Math.abs(p.rating - want) < 150);
+    R.used_ids = R.used_ids || new Set();
+    const usable = (x) => !wasSeen(x.id) && !R.used_ids.has(x.id) && !R.queue.some((q) => q.id === x.id);
     if (!R.queue.length) {
       const batch = await fetchPuzzles({ min: want - 60, max: want + 60, parse: ctx.parseMoves });
-      R.queue.push(...batch.filter((x) => !wasSeen(x.id)));
+      for (const x of batch) if (usable(x)) R.queue.push(x);
+      if (!R.queue.length) for (const x of batch) if (!R.used_ids.has(x.id) && !R.queue.some((q) => q.id === x.id)) R.queue.push(x);
     }
     if (R.queue.length < 3 && !R.fetching) {
       const ahead = want + 200;
-      R.fetching = fetchPuzzles({ min: ahead - 60, max: ahead + 60, parse: ctx.parseMoves }).then((b) => { R.queue.push(...b); }).catch(() => {}).finally(() => { R.fetching = null; });
+      R.fetching = fetchPuzzles({ min: ahead - 60, max: ahead + 60, parse: ctx.parseMoves }).then((b) => { for (const x of b) if (usable(x)) R.queue.push(x); }).catch(() => {}).finally(() => { R.fetching = null; });
     }
     const p = R.queue.shift() || null;
+    if (p) { R.used_ids.add(p.id); markSeen(p.id); }
     R.since = performance.now();
     return p;
   }
@@ -515,6 +531,9 @@ export function createTrainer(ctx) {
   }
 
   async function buildWood(size) {
+    if (T.woodBuilding) return;
+    const token = (T.woodBuilding = {});
+    const live = () => T.woodBuilding === token && T.mode === 'wood';
     T.loading = true;
     $('pzBox').hidden = false;
     say(`Putting together ${size} puzzles…`, 'muted');
@@ -528,18 +547,27 @@ export function createTrainer(ctx) {
       for (let k = 0; set.length < size && k < angles.length; k++) {
         let batch;
         try { batch = await fetchPuzzles({ min: target - 100, max: target + 100, theme: angles[k], parse: ctx.parseMoves }); } catch (err) { if (!set.length && k >= 2) throw err; continue; }
+        if (!live()) break;
         for (const p of batch) {
           if (ids.has(p.id) || set.length >= size || Math.abs(p.rating - target) > 200) continue;
           ids.add(p.id);
           set.push({ id: p.id, fen: p.fen, moves: p.moves, rating: p.rating, rd: p.rd, themes: p.themes, game: p.game, kind: 'lichess', plays: p.plays, openings: [] });
         }
-        say(`Putting together ${size} puzzles… ${set.length}`, 'muted');
+        if (live()) say(`Putting together ${size} puzzles… ${set.length}`, 'muted');
       }
     } catch (err) {
+      if (T.woodBuilding === token) T.woodBuilding = null;
+      if (!live()) { if (T.mode === 'wood' && !T.loading) renderPane(); return; }
       T.loading = false;
       say(esc(err.message), 'bad');
       setActions([['woodnew', 'Try again']]);
       renderPane();
+      return;
+    }
+    const mine = live();
+    if (T.woodBuilding === token) T.woodBuilding = null;
+    if (!mine || !set.length) {
+      if (mine) { T.loading = false; say('No puzzles came back. Try again.', 'bad'); setActions([['woodnew', 'Try again']]); renderPane(); } else if (T.mode === 'wood' && !T.loading) renderPane();
       return;
     }
     T.loading = false;
@@ -593,7 +621,7 @@ export function createTrainer(ctx) {
     T.strip = [];
     ctx.setSeg('pzMode', 'mode', 'theme');
     ctx.setTab('puzzles');
-    next();
+    if (!T.loading) next();
   }
 
   function say(html, cls) {
@@ -612,7 +640,7 @@ export function createTrainer(ctx) {
     const r = st.rating;
     const prov = r.rd > 110;
     if (T.mode === 'rated' || (T.mode === 'theme' && !T.drill)) {
-      const diff = `<div class="seg" id="pzDiff" aria-label="Difficulty">${DIFFICULTY.map(([v, l]) => `<button data-diff="${v}" aria-selected="${+v === T.difficulty}">${l}</button>`).join('')}</div>`;
+      const diff = `<div class="seg" id="pzDiff" aria-label="Difficulty">${DIFFICULTY.map(([v, l]) => `<button data-diff="${v}" aria-pressed="${+v === T.difficulty}">${l}</button>`).join('')}</div>`;
       const head = `<div class="pz-rating"><span class="big">${Math.round(r.r)}</span><span class="muted small">puzzle rating${prov ? ' (provisional: settles after a few dozen puzzles)' : ` ± ${Math.round(r.rd * 2)}`}</span></div>`;
       if (T.mode === 'rated') intro.innerHTML = head + diff;
       else {
@@ -641,8 +669,8 @@ export function createTrainer(ctx) {
       const W = T.wood;
       if (!W) {
         intro.innerHTML = `<p class="field-note">The Woodpecker method: one fixed set of puzzles, a little below your rating, solved again and again. Each cycle you see the same puzzles and aim to go faster. Not rated.</p>
-          <div class="seg" id="woodSize">${[50, 100, 200].map((n) => `<button data-wsize="${n}" aria-selected="${T.woodSize === n}">${n} puzzles</button>`).join('')}</div>
-          <div class="row"><button class="primary" data-pz="woodnew">Make my set</button></div>`;
+          <div class="seg" id="woodSize">${[50, 100, 200].map((n) => `<button data-wsize="${n}" aria-pressed="${T.woodSize === n}">${n} puzzles</button>`).join('')}</div>
+          <div class="row"><button class="primary" data-pz="woodnew"${T.woodBuilding ? ' disabled' : ''}>${T.woodBuilding ? 'Making your set…' : 'Make my set'}</button></div>`;
       } else {
         const cyc = W.cycles[W.cycles.length - 1];
         const prev = W.cycles.filter((c) => c.finished);
@@ -658,7 +686,7 @@ export function createTrainer(ctx) {
       intro.innerHTML = R?.running
         ? `<div class="pz-rush"><span class="clock" id="pzClock">${T.rushMinutes}:00</span><span><b>${R.score}</b> solved</span><span class="strikes" aria-label="${R.strikes} of 3 misses">${[0, 1, 2].map((i) => `<i class="${i < R.strikes ? 'x' : ''}"></i>`).join('')}</span></div>`
         : `<p class="field-note">Solve as many as you can before the clock runs out. Puzzles start easy and get harder; three wrong moves end the run. Not rated.</p>
-           <div class="seg" id="pzRushLen">${[3, 5].map((m) => `<button data-min="${m}" aria-selected="${T.rushMinutes === m}">${m} minutes</button>`).join('')}</div>
+           <div class="seg" id="pzRushLen">${[3, 5].map((m) => `<button data-min="${m}" aria-pressed="${T.rushMinutes === m}">${m} minutes</button>`).join('')}</div>
            <div class="row"><button class="primary" data-pz="rush">Start</button>${best ? `<span class="muted small">Best: ${best}</span>` : ''}</div>`;
       if (R?.running) rushTick();
     }
@@ -723,9 +751,16 @@ export function createTrainer(ctx) {
 
   function setMode(m) {
     if (T.mode === m && !T.drill) return;
-    if (T.rush?.running) { clearInterval(T.rush.timer); T.rush.running = false; }
+    if (T.rush?.running) {
+      clearInterval(T.rush.timer);
+      T.rush.running = false;
+      ctx.store.set('rushBest' + T.rushMinutes, Math.max(T.rush.score, ctx.store.get('rushBest' + T.rushMinutes, 0)));
+    }
     T.rush = m === 'rush' ? T.rush : null;
-    if (T.streak?.running) T.streak.running = false;
+    if (T.streak?.running) {
+      T.streak.running = false;
+      ctx.store.set('streakBest', Math.max(T.streak.score, ctx.store.get('streakBest', 0)));
+    }
     T.streak = null;
     T.mode = m;
     T.drill = null;
@@ -751,7 +786,7 @@ export function createTrainer(ctx) {
       ctx.store.set('pzDifficulty', T.difficulty);
       T.queue = [];
       renderPane();
-      if (!T.cur || T.cur.done) next();
+      if ((!T.cur || T.cur.done) && (T.mode !== 'theme' || T.theme)) next();
       return;
     }
     const th = t.closest('[data-theme]');
@@ -777,7 +812,7 @@ export function createTrainer(ctx) {
     else if (act === 'woodnew') buildWood(T.woodSize);
     else if (act === 'woodcycle' && T.wood) { T.wood.cycles.push({ started: Date.now(), ms: 0, right: 0, done: 0 }); T.wood.pos = 0; woodSave(T.wood); nextWood(); }
     else if (act === 'woodreset') { T.wood = null; woodSave(null); T.cur = null; renderPane(); ctx.render(); }
-    else if (act === 'anyway') { T.anyway = true; next(); }
+    else if (act === 'anyway') { T.anyway = true; T.anywayList = null; next(); }
     else if (act === 'leave') leaveDrill();
     else if (act === 'analyse' && cur) {
       const start = cur.kind === 'lichess' ? cur.line[Math.min(1, cur.line.length - 1)].fen : cur.p.fen;
@@ -796,7 +831,7 @@ export function createTrainer(ctx) {
 
   function onShow() {
     renderPane();
-    if (!T.cur && !T.fetching && !T.error && (T.mode === 'rated' || (T.mode === 'theme' && T.theme))) next();
+    if (!T.cur && !T.loading && !T.error && (T.mode === 'rated' || (T.mode === 'theme' && T.theme))) next();
   }
 
   function onHide() {

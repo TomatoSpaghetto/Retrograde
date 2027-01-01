@@ -126,6 +126,7 @@ export function createDrills(ctx) {
     let safe = best.pv[0];
     if (!safe || safe === p.moves[0]) {
       const lines = await linesOf(p.fen, { nodes: 150000, multipv: 2 });
+      if (gen !== D.gen) return;
       safe = lines.find((l) => l.pv[0] !== p.moves[0])?.pv[0];
     }
     if (!safe) throw new Error('No safe move found for this position. Try another.');
@@ -198,14 +199,17 @@ export function createDrills(ctx) {
   };
   async function threatMove(u) {
     const it = D.item;
-    if (!it || it.answered) return;
+    if (!it || it.answered || it.checking) return;
     let right = u === it.t.u;
     if (!right) {
+      it.checking = true;
       try {
         const after = ctx.apply(it.nf, u);
         const c = await compareMove({ after: after.fen, overAfter: info(after.fen).outcome, best: it.t.score, nodes: 120000 });
         right = c.drop < 0.05 && chances(c.score) > -0.5;
       } catch { right = false; }
+      it.checking = false;
+      if (D.item !== it || it.answered) return;
     }
     finishThreat(right ? 'right' : 'wrong', right);
   }
@@ -223,8 +227,9 @@ export function createDrills(ctx) {
     render();
   }
 
-  LOAD.mistake = async () => {
+  LOAD.mistake = async (gen) => {
     const p = await puzzle((x) => (x.pre?.length || 0) >= 6 && x.moves.length >= 2);
+    if (gen !== D.gen) return;
     const shown = p.pre.slice(-7);
     const k = p.pre.length - shown.length;
     const start = k > 0 ? p.pre[k - 1].fen : p.preStart;
@@ -279,10 +284,16 @@ export function createDrills(ctx) {
       try {
         const best = await lineOf(before, { nodes: 120000 });
         const c = await compareMove({ after: it.moves[it.sel].fen, overAfter: info(it.moves[it.sel].fen).outcome, best: best.score, nodes: 120000 });
+        if (D.item !== it) return;
         it.right = false;
         it.verdict = c.drop >= 0.2 ? `${it.moves[it.sel].s} was a mistake too, but the one that lost the game was ${it.moves[it.bad].s}.` : `Not ${it.moves[it.sel].s}: the mistake was ${it.moves[it.bad].s}.`;
-      } catch { it.right = false; it.verdict = `The mistake was ${it.moves[it.bad].s}.`; }
+      } catch {
+        if (D.item !== it) return;
+        it.right = false;
+        it.verdict = `The mistake was ${it.moves[it.bad].s}.`;
+      }
     }
+    if (D.item !== it) return;
     it.answered = 'done';
     scored(it.right);
     showMistakePly(it.bad + 1);
@@ -343,9 +354,10 @@ export function createDrills(ctx) {
     render();
   }
 
-  LOAD.blind = async () => {
+  LOAD.blind = async (gen) => {
     const hidden = D.opts.blind || 4;
     const p = await puzzle((x) => (x.pre?.length || 0) >= hidden && x.moves.length >= 2);
+    if (gen !== D.gen) return;
     const pre = p.pre.slice(-(hidden - 1));
     const k = p.pre.length - pre.length;
     const shownFen = k > 0 ? p.pre[k - 1].fen : p.preStart;
@@ -358,7 +370,7 @@ export function createDrills(ctx) {
   };
   BODY.blind = () => {
     const it = D.item;
-    const seg = `<div class="seg" id="blindSeg">${[2, 4, 6].map((n) => `<button data-dr="blindlen" data-v="${n}" aria-selected="${(D.opts.blind || 4) === n}">${n} moves hidden</button>`).join('')}</div>`;
+    const seg = `<div class="seg" id="blindSeg">${[2, 4, 6].map((n) => `<button data-dr="blindlen" data-v="${n}" aria-pressed="${(D.opts.blind || 4) === n}">${n} moves hidden</button>`).join('')}</div>`;
     if (!it) return seg;
     const parts = it.shownFen.split(' ');
     let num = +(parts[5] || 1), turn = parts[1];
@@ -465,6 +477,7 @@ export function createDrills(ctx) {
         pts = d < 0.02 ? 4 : d < 0.06 ? 3 : d < 0.12 ? 1 : 0;
         say = `The master played ${gm.s}. Your ${mine.san} is ${pts === 4 ? 'just as good, Stockfish says' : pts === 3 ? 'nearly as good' : pts === 1 ? 'a bit worse' : 'clearly worse'}: ${pts} point${pts === 1 ? '' : 's'}.`;
       } catch { say = `The master played ${gm.s}.`; }
+      if (D.item !== it) return;
     }
     it.points += pts;
     it.guesses++;
@@ -542,6 +555,7 @@ export function createDrills(ctx) {
     render();
   }
   function visionClick(sq) {
+    if (document.body.dataset.page !== 'lessons') return;
     const it = D.item;
     if (!it || it.over || it.mode !== 'find') return;
     visionStart();
@@ -584,6 +598,7 @@ export function createDrills(ctx) {
     render();
   }
   function knightClick(sq) {
+    if (document.body.dataset.page !== 'lessons') return;
     const it = D.item;
     if (!it || it.mode !== 'knight' || it.over) return;
     if (!knightHops(it.at).includes(sq)) { setView({ ...D.view, marks: { ...D.view.marks, [sq]: 'wrong' } }); return; }
@@ -598,7 +613,7 @@ export function createDrills(ctx) {
   }
   BODY.vision = () => {
     const it = D.item;
-    const seg = `<div class="seg" id="visionSeg">${[['find', 'Find the square'], ['name', 'Name the square'], ['knight', 'Knight routes']].map(([v, l]) => `<button data-dr="visionmode" data-v="${v}" aria-selected="${(D.opts.vision || 'find') === v}">${l}</button>`).join('')}</div>
+    const seg = `<div class="seg" id="visionSeg">${[['find', 'Find the square'], ['name', 'Name the square'], ['knight', 'Knight routes']].map(([v, l]) => `<button data-dr="visionmode" data-v="${v}" aria-pressed="${(D.opts.vision || 'find') === v}">${l}</button>`).join('')}</div>
       <div class="checks"><label><input type="checkbox" data-dr="visionflip"${D.opts.visionFlip ? ' checked' : ''}> From Black's side</label></div>`;
     if (!it) return seg;
     if (it.mode === 'knight') {
@@ -618,7 +633,8 @@ export function createDrills(ctx) {
   const hash = (str) => { let h = 2166136261; for (const ch of str) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
   LOAD.retro = async (gen) => {
     const daily = D.opts.retroDaily !== false && !D.retroSkipDaily;
-    const seed = daily ? hash(new Date().toISOString().slice(0, 10)) : (Math.random() * 2 ** 32) >>> 0;
+    const d = new Date();
+    const seed = daily ? hash(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`) : (Math.random() * 2 ** 32) >>> 0;
     const rand = rng(seed);
     for (let tries = 0; tries < 8; tries++) {
       const n = 4 + Math.floor(rand() * 5);

@@ -14,7 +14,11 @@ Layout:
   and is sized so it and its controls fit on screen. In Play, Review (move by move), Puzzles, lessons and Edit
   board, it stays pinned at the top while the rest scrolls (on phones at least 700 px tall). On My games, Review
   many games, Progress and the Training list the board is hidden until you open a game or a mistake, and it
-  then slides up as a sheet with a close button (or tap outside it, or press Escape).
+  then slides up as a sheet with a close button (or tap outside it, or press Escape). The bottom bar's real
+  height is measured, so the last button on a page always clears it, also with large text.
+- **Tablets and phones on their side:** between 700 and 999 px wide the logo and the engine button share the top
+  row and the sections fill the row under it, and the board is sized so its buttons stay on screen. A phone held
+  sideways (up to 560 px tall) gets one header row and the board beside the panel, clear of the notch.
 - **Controls that stay put:** under the board, the status sits on its own line and First, Back, Forward, Last and
   Flip keep the same places on every move. In Review two more buttons there jump to the previous and next key
   move (Shift+← and Shift+→ on a keyboard). Review's buttons for the current move (Retry, Best move, Play from
@@ -283,8 +287,8 @@ cd site && python3 -m http.server 8765
     downloads it once (the engine button and the review show the progress), keeps it in the browser's Cache
     Storage (`retrograde-stockfish-net`; the HTTP cache often won't hold a file this big), and hands the same
     copy to every engine that needs it. On an isolated page every full-network engine uses the multi-threaded
-    build, even with one thread, so only one of the two 95 MB files is ever fetched. Each running engine needs
-    about 200 MB.
+    build, even with one thread, so only one of the two 95 MB files is ever fetched. A download that makes no
+    progress for 20 seconds (time the page spends in the background doesn't count) is started again once.
   * Each comes **single-** and **multi-threaded**. Browsers only run the multi-threaded ones on a
     *cross-origin isolated* page. GitHub Pages can't send the headers that make a page isolated, so the
     engine settings offer "Allow multi-threading on this site": that registers `coi-serviceworker.js`, a
@@ -295,9 +299,19 @@ cd site && python3 -m http.server 8765
   `stockfish-19-lite-wasm` package on jsDelivr (the same bytes, base64-encoded in a script), checks its
   SHA-256 against the official build before running it, and loads the engine script from unpkg. Only the lite
   single-threaded build is available that way.
-- An engine that doesn't answer within 20 seconds of starting (then 40 and 80; two, four and eight minutes for
-  the full network) is started again, up to three tries in all. One that stops working mid-search, or takes far
-  longer than its node or time limit allows, is restarted and the search is repeated, twice at most.
+- Memory: a full-network engine takes about 360 MB plus its hash, and each extra thread about 45 MB more; a
+  lite one about 60 MB. The app keeps a budget (on a phone 220 MB per GB the browser reports, at most 700 MB;
+  on a computer 700, 1400 or 3200 MB) and closes idle engines before starting new ones, so a phone reviewing
+  with the full network runs one engine with up to four threads instead of several copies.
+- If the full network can't start (not enough memory, the download didn't finish, or it didn't start), a
+  review switches to the lite network as a whole, says why at the top of the report, and the next ten minutes
+  use the lite network straight away.
+- An engine that doesn't answer within 20 seconds of starting (60 for the full network, one and a half times
+  longer on each retry) is started again: three tries in all, two for the full network. A search that goes
+  quiet for longer than its limits allow (15 seconds plus a little per node, or the move time plus 20 seconds),
+  or doesn't answer a stop within 8 seconds, is restarted and repeated, twice at most. Time the page spends
+  hidden or frozen doesn't count, so a phone that locks mid-review carries on when it wakes. The screen is kept
+  awake during reviews where the browser allows it.
 
 ### Importing games
 
@@ -433,6 +447,7 @@ Tests:
 (cd tests/ui && node training2.mjs)                # coach, threats, Maia, reasons, drills, streak, cycles, openings, lichess sign-in, selection
 (cd tests/ui && node library.mjs)                  # My games against a stand-in chess.com (about 15 s)
 (cd tests/ui && node many.mjs)                     # Review many games from a zip, and the tab menus (about 40 s)
+(cd tests/ui && node mobile.mjs)                   # a phone: memory, stalled downloads, hangs, the nav bar (about 60 s)
 (cd tests/ui && node names.mjs)                    # checkmate patterns and opening names, no browser (0.2 s)
 (cd tests/ui && node run-all.mjs)                  # all of the above, three at a time, failures rerun on their own
 (cd tests/search && node bench.mjs --time 60)      # search quality on world-championship and TCEC positions
@@ -475,8 +490,22 @@ and restoring from the PGN and the backup, and an unknown player.
 network: reading the zip (each game once, for the right player), the time estimate, a full run at Fast depth with
 every review kept, the plan and tables, the opening blunder found as a repeated mistake and drawn on the board,
 adding positions to My mistakes, opening a game in Review at the mistake straight away, stopping a deeper run and
-carrying on, the plan after a reload, the tab menus by keyboard and mouse, and screenshots on desktop and phone.
+carrying on, the plan after a reload, the tab menus by keyboard and mouse, screenshots on desktop and phone, and a
+game that can't be read (reviewed once, reported, and not offered again after a reload).
 All the tests open pages through `tabs.mjs`, which opens a menu first when the page is in one.
+
+`mobile.mjs` runs as an iPhone 13 (touch, a small screen and a phone's memory budget) with faults injected into
+the page: engines that use a realistic amount of memory and fail to start beyond a set limit, a full-network
+download that stalls and then fails, a book download that never finishes, an engine that never starts, one that
+dies silently mid-search, and the page frozen for a few seconds. It checks that three full-network reviews in a
+row (after a game in Play, with the top lines open) fit in memory, that Review many runs on a phone, that a failed
+download leads to the lite network with a note within a minute and that the next review goes straight to lite,
+that reviews finish through the hangs, and that the last control of every tab, and the practice button after
+"I was White", clears the bottom navigation bar, also with large text.
+
+`smoke.mjs` also checks the board itself: the promotion picker closes on Escape, on a tap outside the board and
+when the position changes, and works from the keyboard; a cancelled touch drag makes no move; and a second finger
+on the screen doesn't end the first finger's drag.
 
 `look.mjs <label>` isn't a test: it fills every page with real content (a reviewed game, a library of games, a
 training plan, a game in progress) and saves screenshots of each at desktop, laptop and phone sizes to

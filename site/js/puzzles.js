@@ -218,6 +218,7 @@ let state = load();
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
 }
+if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === KEY) state = load(); });
 
 export function puzzleState() { return state; }
 
@@ -258,6 +259,7 @@ export function reviewCard(id, right) {
   if (!c) return;
   c.reps++;
   if (right) {
+    if (c.due > Date.now()) { save(); return; }
     c.interval = c.interval ? Math.min(120 * DAY, c.interval * 2.5) : DAY;
     c.due = Date.now() + c.interval;
   } else {

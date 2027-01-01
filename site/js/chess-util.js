@@ -57,6 +57,7 @@ export function targetsOf(map, from) {
   const p = map.get(from);
   if (!p) return [];
   const me = colorOf(p);
+  const king = p.toLowerCase() === 'k';
   const mine = VALUE[p.toLowerCase()] || 0;
   const out = [];
   for (const s of attacksFrom(map, from)) {
@@ -64,7 +65,8 @@ export function targetsOf(map, from) {
     if (!q || colorOf(q) === me) continue;
     const t = q.toLowerCase();
     const v = VALUE[t];
-    if (t === 'k' || v > mine || (v >= 1 && !attackers(map, s, other(me)).length)) out.push({ sq: s, piece: t });
+    const loose = v >= 1 && !attackers(map, s, other(me)).length;
+    if (king ? t !== 'k' && loose : t === 'k' || v > mine || loose) out.push({ sq: s, piece: t });
   }
   return out;
 }

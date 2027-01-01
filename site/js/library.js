@@ -24,6 +24,29 @@ const monthText = (t) => new Date(t).toLocaleDateString(undefined, { month: 'sho
 const dateText = (t) => (t ? new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 const nameOf = (acct) => acct.slice(acct.indexOf(':') + 1);
 const safeUrl = (u) => (typeof u === 'string' && /^https:\/\/[^\s"<>]+$/.test(u) ? u : null);
+
+export function urlKey(u) {
+  const s = String(u || '');
+  const cc = /chess\.com\/(?:game\/)?(live|daily)\/(?:game\/)?(\d+)(?![\w-])/i.exec(s);
+  if (cc) return `cc/${cc[1].toLowerCase()}/${cc[2]}`;
+  const li = /lichess\.org\/([A-Za-z0-9]{8})(?:[A-Za-z0-9]{4})?(?:[/?#]|$)/.exec(s);
+  return li ? `li/${li[1]}` : null;
+}
+
+export function cleanRaw(g) {
+  const num = (x) => (x === null || x === undefined || x === '' || typeof x === 'boolean' || !Number.isFinite(+x) ? null : +x);
+  const str = (x) => (typeof x === 'string' ? x : x == null ? null : String(x));
+  const side = (p) => (p && typeof p === 'object'
+    ? { ...p, username: str(p.username) || '?', rating: num(p.rating), result: str(p.result) || 'unknown' }
+    : { username: '?', rating: null, result: 'unknown' });
+  const acc = g.accuracies && typeof g.accuracies === 'object' ? { white: num(g.accuracies.white), black: num(g.accuracies.black) } : null;
+  return {
+    ...g, url: safeUrl(g.url), uuid: typeof g.uuid === 'string' ? g.uuid : null, end_time: num(g.end_time) || 0,
+    time_class: str(g.time_class), time_control: str(g.time_control), rules: (str(g.rules) || 'chess').toLowerCase(), eco: safeUrl(g.eco),
+    tcn: typeof g.tcn === 'string' ? g.tcn : null, site: ['chess.com', 'lichess'].includes(g.site) ? g.site : null,
+    white: side(g.white), black: side(g.black), accuracies: acc,
+  };
+}
 const fileSafe = (s) => String(s || '').replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim();
 
 function sleep(ms, signal) {
@@ -48,7 +71,9 @@ function headersOf(pgn) {
 }
 
 function countPlies(pgn) {
-  const body = pgn.replace(/^\[.*\]\s*$/gm, ' ').replace(/\{[^}]*\}/g, ' ').replace(/\([^()]*\)/g, ' ').replace(/\$\d+/g, ' ').replace(/\d+\.(\.\.)?/g, ' ');
+  let body = pgn.replace(/^\[.*\]\s*$/gm, ' ').replace(/\{[^}]*\}/g, ' ').replace(/;[^\n]*/g, ' ');
+  for (let prev = ''; prev !== body;) { prev = body; body = body.replace(/\([^()]*\)/g, ' '); }
+  body = body.replace(/\$\d+/g, ' ').replace(/\d+\.(\.\.)?/g, ' ');
   return body.split(/\s+/).filter((t) => /^[a-hKQRBNO]/.test(t)).length;
 }
 
@@ -101,9 +126,15 @@ function openStore() {
         d.createObjectStore('evals', { keyPath: 'id' }).createIndex('acct', 'acct');
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => resolve(null);
-    req.onblocked = () => resolve(null);
+    let wait = null;
+    req.onsuccess = () => {
+      clearTimeout(wait);
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    req.onerror = () => { clearTimeout(wait); resolve(null); };
+    req.onblocked = () => { clearTimeout(wait); wait = setTimeout(() => resolve(null), 8000); };
   });
 }
 
@@ -113,8 +144,8 @@ function makeStore(db) {
   const indexed = new Set(['games', 'reviews', 'evals']);
   const done = (t) => new Promise((resolve, reject) => {
     t.oncomplete = () => resolve();
-    t.onerror = () => reject(t.error);
-    t.onabort = () => reject(t.error || new Error('The browser refused to store the games.'));
+    t.onerror = (e) => reject(e?.target?.error || t.error || new Error('The browser refused to store the games.'));
+    t.onabort = (e) => reject(t.error || e?.target?.error || new Error('The browser refused to store the games.'));
   });
   return {
     lasting: !!db,
@@ -143,6 +174,13 @@ function makeStore(db) {
       for (const n of names) { const s = t.objectStore(n); for (const x of rows[n]) s.put(x); }
       await done(t);
     },
+    async remove(names, keys) {
+      if (!keys.length) return;
+      if (!db) { for (const n of names) for (const k of keys) mem[n].delete(k); return; }
+      const t = db.transaction(names, 'readwrite');
+      for (const n of names) { const st = t.objectStore(n); for (const k of keys) st.delete(k); }
+      await done(t);
+    },
     async drop(acct) {
       if (!db) { for (const n of Object.keys(mem)) for (const [k, x] of mem[n]) if (x.acct === acct) mem[n].delete(k); return; }
       const t = db.transaction(['games', 'months', 'accounts', 'reviews', 'evals'], 'readwrite');
@@ -162,7 +200,7 @@ function makeStore(db) {
 export function createLibrary(ctx) {
   const { $, esc, board, info } = ctx;
   const L = {
-    store: null, ready: null, byId: new Map(), list: [], accounts: new Map(), job: null, persisted: null, zipping: false, confirm: null,
+    store: null, ready: null, byId: new Map(), byUrl: new Map(), list: [], accounts: new Map(), job: null, persisted: null, zipping: false, confirm: null,
     shown: PAGE, sel: null, parsed: null, ply: 0, oldFirst: false,
     filter: { acct: '', cls: '', res: '', color: '', year: '', q: '' },
   };
@@ -174,6 +212,7 @@ export function createLibrary(ctx) {
         const [games, accounts] = await Promise.all([L.store.all('games'), L.store.all('accounts')]);
         for (const a of accounts) L.accounts.set(a.acct, a);
         add(games);
+        await mergeDuplicates();
       } catch {}
       try { L.persisted = navigator.storage?.persisted ? await navigator.storage.persisted() : null; } catch { L.persisted = null; }
     })();
@@ -200,6 +239,26 @@ export function createLibrary(ctx) {
     };
   }
 
+  async function mergeDuplicates() {
+    const best = new Map(), gone = [];
+    for (const e of L.byId.values()) {
+      const k = urlKey(e.raw.url);
+      if (!k) continue;
+      const key = `${e.acct}|${k}`;
+      const other = best.get(key);
+      if (!other) { best.set(key, e); continue; }
+      const swap = !!e.raw.uuid && !other.raw.uuid;
+      gone.push(swap ? other.id : e.id);
+      if (swap) best.set(key, e);
+    }
+    if (!gone.length) return;
+    for (const id of gone) L.byId.delete(id);
+    L.list = [...L.byId.values()].sort((a, b) => b.end - a.end);
+    L.byUrl = new Map();
+    for (const e of L.list) { const k = urlKey(e.raw.url); if (k && !L.byUrl.has(k)) L.byUrl.set(k, e.id); }
+    try { await L.store.remove(['games', 'reviews', 'evals'], gone); } catch {}
+  }
+
   function add(rows) {
     let fresh = 0;
     for (const r of rows) {
@@ -207,6 +266,8 @@ export function createLibrary(ctx) {
       if (!e) continue;
       if (!L.byId.has(e.id)) fresh++;
       L.byId.set(e.id, e);
+      const k = urlKey(e.raw.url);
+      if (k && !L.byUrl.has(k)) L.byUrl.set(k, e.id);
     }
     L.list = [...L.byId.values()].sort((a, b) => b.end - a.end);
     return fresh;
@@ -280,8 +341,12 @@ export function createLibrary(ctx) {
         renderJob();
         const data = await getJson(u, job.ctl.signal);
         const now = Date.now();
-        const rows = (data?.games || []).filter((g) => g && typeof g.pgn === 'string' && (g.uuid || g.url)).map((g) => ({ id: `${acct}|${g.uuid || g.url}`, acct, end: (g.end_time || 0) * 1000, raw: g }));
-        await L.store.put({ games: rows, months: [{ key: `${acct}|${m}`, acct, month: m, count: rows.length, at: now, final: now > monthEnd(m) + DAY }] });
+        const rows = (data?.games || []).filter((g) => g && typeof g.pgn === 'string' && (g.uuid || g.url)).map((g) => {
+          const raw = cleanRaw(g);
+          const known = L.byUrl.get(urlKey(raw.url));
+          return { id: known && known.startsWith(acct + '|') ? known : `${acct}|${raw.uuid || raw.url}`, acct, end: (raw.end_time || 0) * 1000, raw };
+        });
+        await L.store.put({ games: rows, months: [{ key: `${acct}|${m}`, acct, month: m, count: rows.length, at: now, final: !!data && now > monthEnd(m) + DAY }] });
         job.fresh += add(rows);
         job.games += rows.length;
         job.done++;
@@ -338,7 +403,8 @@ export function createLibrary(ctx) {
     const accts = [...L.accounts.values()].filter((a) => gamesIn(a.acct).length || (L.job && L.job.acct === a.acct)).sort((a, b) => a.name.localeCompare(b.name));
     $('libAccounts').innerHTML = accts.map((a) => {
       const games = gamesIn(a.acct);
-      const range = games.length ? ` · ${monthText(games[games.length - 1].end)} to ${monthText(games[0].end)}` : '';
+      const dated = games.filter((g) => g.end > 0);
+      const range = dated.length ? ` · ${monthText(dated[dated.length - 1].end)} to ${monthText(dated[0].end)}` : '';
       const state = L.job?.acct === a.acct ? 'saving now' : a.complete ? `saved ${dateText(a.at)}` : 'not finished: press Resume';
       const k = esc(a.acct);
       if (L.confirm === a.acct) return `<div class="lib-acct"><div><b>${esc(a.name)}</b> <span class="muted small">${esc(a.site || '')}</span></div>
@@ -401,7 +467,7 @@ export function createLibrary(ctx) {
   function rowHtml(e) {
     const g = e.raw;
     const who = e.color
-      ? `vs ${esc(e.theirs?.username || '?')}${e.theirs?.rating ? ` <span class="muted">(${e.theirs.rating})</span>` : ''}`
+      ? `vs ${esc(e.theirs?.username || '?')}${e.theirs?.rating ? ` <span class="muted">(${esc(String(e.theirs.rating))})</span>` : ''}`
       : `${esc(g.white?.username || 'White')} – ${esc(g.black?.username || 'Black')}`;
     const bits = [e.cls ? cap(e.cls) : null, dateText(e.end), e.color ? (e.color === 'w' ? 'as White' : 'as Black') : null, e.opening,
       e.plies ? plural(Math.ceil(e.plies / 2), 'move') : null, e.acc != null ? `accuracy ${(+e.acc).toFixed(1)}` : null, e.rules !== 'chess' ? cap(e.rules) : null].filter(Boolean);
@@ -544,7 +610,7 @@ export function createLibrary(ctx) {
     const t = text.replace(/^\uFEFF/, '').trim();
     if (/^\{/.test(t) || /^\[\s*[{\]]/.test(t)) {
       const j = JSON.parse(t);
-      const games = (Array.isArray(j) ? j : Array.isArray(j?.games) ? j.games : []).filter((g) => g && typeof g.pgn === 'string');
+      const games = (Array.isArray(j) ? j : Array.isArray(j?.games) ? j.games : []).filter((g) => g && typeof g === 'object' && typeof g.pgn === 'string').map(cleanRaw);
       const ours = j?.format === 'retrograde-games';
       return { site: ours ? j.site : null, name: ours ? j.name : null, games };
     }
@@ -572,7 +638,7 @@ export function createLibrary(ctx) {
       try {
         const got = readFile(text);
         if (!got.games.length) return;
-        if (got.name) groups.push(got); else pool.push(...got.games);
+        if (got.name) groups.push(got); else for (const g of got.games) pool.push(g);
       } catch (err) { skipped.push(`${name} (${err?.message || err})`); }
     };
     for (const f of files) {
@@ -607,7 +673,17 @@ export function createLibrary(ctx) {
         const site = got.site || 'file';
         const name = got.name || guessOwner(got.games, site);
         const acct = `${site}:${name.toLowerCase()}`;
-        const rows = got.games.map((g) => ({ id: `${acct}|${g.uuid || g.url || 'h' + fingerprint(g.pgn)}`, acct, end: (g.end_time || 0) * 1000, raw: g }));
+        const inBatch = new Set();
+        const rows = [];
+        for (const g of got.games) {
+          const k = urlKey(g.url);
+          const known = k && L.byUrl.get(k);
+          const id = known && known.startsWith(acct + '|') ? known : `${acct}|${g.uuid || g.url || 'h' + fingerprint(g.pgn)}`;
+          if (inBatch.has(id)) continue;
+          inBatch.add(id);
+          if (known && known === id && L.byId.get(id)?.raw?.uuid && !g.uuid) { seen++; continue; }
+          rows.push({ id, acct, end: (g.end_time || 0) * 1000, raw: g });
+        }
         const rec = L.accounts.get(acct) || { acct, site, name, months: null, at: Date.now(), complete: true, fromFile: true };
         await L.store.put({ games: rows, accounts: [rec] });
         L.accounts.set(acct, rec);

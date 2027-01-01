@@ -1,12 +1,13 @@
 const BASE = 'https://explorer.lichess.org';
 
-async function get(url, { signal, timeoutMs = 10000, accept }) {
+async function get(url, { signal, timeoutMs = 10000, accept }, read) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   const stop = () => ctl.abort();
   signal?.addEventListener('abort', stop);
   try {
-    return await fetch(url, { signal: ctl.signal, headers: { Accept: accept } });
+    const res = await fetch(url, { signal: ctl.signal, headers: { Accept: accept } });
+    return { res, body: res.ok && read ? await read(res) : null };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', stop);
@@ -22,14 +23,14 @@ function failure(err, status) {
 }
 
 export async function masterGames(fen, { signal, max = 8 } = {}) {
-  let res;
+  let res, j;
   try {
-    res = await get(`${BASE}/masters?fen=${encodeURIComponent(fen)}&moves=0&topGames=${max}`, { signal, accept: 'application/json' });
+    ({ res, body: j } = await get(`${BASE}/masters?fen=${encodeURIComponent(fen)}&moves=0&topGames=${max}`, { signal, accept: 'application/json' }, (r) => r.json()));
   } catch (err) {
     return { error: failure(err) };
   }
   if (!res.ok) return { error: failure(null, res.status) };
-  const j = await res.json();
+  if (!j || typeof j !== 'object') return { error: 'the lichess database sent something unreadable' };
   const games = (j.topGames || []).map((g) => ({
     id: g.id,
     white: g.white?.name || '?', whiteElo: g.white?.rating || null,
@@ -41,8 +42,8 @@ export async function masterGames(fen, { signal, max = 8 } = {}) {
 
 export async function masterPgn(id, { signal } = {}) {
   try {
-    const res = await get(`${BASE}/masters/pgn/${encodeURIComponent(id)}`, { signal, accept: 'application/x-chess-pgn' });
-    return res.ok ? await res.text() : null;
+    const { res, body } = await get(`${BASE}/masters/pgn/${encodeURIComponent(id)}`, { signal, accept: 'application/x-chess-pgn' }, (r) => r.text());
+    return res.ok ? body : null;
   } catch {
     return null;
   }

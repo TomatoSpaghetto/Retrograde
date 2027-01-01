@@ -24,7 +24,8 @@ export function parseImport(text) {
     const ply = /^#\d+$/.test(url.hash) ? +url.hash.slice(1) : null;
     if (parts[0] === 'study' && parts[1]) return { site: 'lichess', kind: 'study', id: parts[1], chapter: parts[2] || null };
     if (parts[0] === '@' && parts[1]) return { site: 'lichess', kind: 'user', username: parts[1] };
-    if (parts[0] && /^[A-Za-z0-9]{8}([A-Za-z0-9]{4})?$/.test(parts[0])) return { site: 'lichess', kind: 'game', id: parts[0].slice(0, 8), ply };
+    const reserved = ['analysis', 'training', 'practice', 'learn', 'streamer', 'tutorial', 'features', 'variant', 'insights', 'paste', 'editor', 'coordinate', 'tournament', 'broadcast', 'team', 'forum', 'player', 'account', 'settings', 'preferences'];
+    if (parts[0] && !reserved.includes(parts[0].toLowerCase()) && /^[A-Za-z0-9]{8}([A-Za-z0-9]{4})?$/.test(parts[0])) return { site: 'lichess', kind: 'game', id: parts[0].slice(0, 8), ply };
     return { site: 'lichess', kind: 'unknown' };
   }
   if (/^[A-Za-z0-9_-]{3,25}$/.test(t)) return { site: 'chesscom', kind: 'user', username: t };
@@ -76,7 +77,17 @@ export function pgnHeaders(pgn) {
 }
 
 export function splitPgn(text) {
-  return String(text).split(/\r?\n\s*\r?\n(?=\[Event )/).map((g) => g.trim()).filter(Boolean);
+  const games = [];
+  let cur = [], moves = false;
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.replace(/^\uFEFF/, '');
+    const header = /^\s*\[[A-Za-z0-9_]+\s+"/.test(line);
+    if (header && moves) { games.push(cur.join('\n')); cur = []; moves = false; }
+    if (!header && line.trim()) moves = true;
+    cur.push(line);
+  }
+  games.push(cur.join('\n'));
+  return games.map((g) => g.trim()).filter(Boolean);
 }
 
 export function fromChesscom(g) {
@@ -101,7 +112,7 @@ function fromPgn(pgn, site, url, ply = null) {
     whiteElo: h.WhiteElo && /^\d+$/.test(h.WhiteElo) ? +h.WhiteElo : null,
     blackElo: h.BlackElo && /^\d+$/.test(h.BlackElo) ? +h.BlackElo : null,
     result: h.Result || '*', date: /^\d{4}-\d\d-\d\d$/.test(date) ? new Date(date + 'T12:00:00Z') : null,
-    speed: h.ChapterName ? null : h.Event || null, rules: (h.Variant || 'Standard').toLowerCase() === 'standard' ? 'chess' : h.Variant.toLowerCase(),
+    speed: h.ChapterName ? null : h.Event || null, rules: ['standard', 'from position'].includes((h.Variant || 'Standard').toLowerCase()) ? 'chess' : h.Variant.toLowerCase(),
     accuracy: null, ply, title: h.ChapterName || null,
   };
 }

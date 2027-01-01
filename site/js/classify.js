@@ -89,11 +89,11 @@ const band = (ep) => (ep < 0.3 ? 0 : ep > 0.7 ? 2 : 1);
 export const TUNING = { net: -1, maxLoss: 0.05, minAfter: 0.45, maxAlt: 0.95, maxBefore: 0.98, quietHanging: false, strong: { elo: 2000, maxAlt: 0.9, net: -2 }, weak: { elo: 1200, maxLoss: 0.065 } };
 
 export function classifyMove(x, T = TUNING) {
-  const { u, best, epBefore, epAfter, epSecond, legal, book, recapture, prevLoss, sac, oppBest, oppSecond, threat, freeGain = 0, inCheck = false, elo = 0 } = x;
+  const { u, best, epBefore, epAfter, epSecond, legal, book, recapture, prevLoss, sac, oppBest, oppSecond, threat, freeGain = 0, inCheck = false, elo = 0, mates = false } = x;
   if (T.strong && elo >= T.strong.elo) T = { ...T, ...T.strong, strong: null, weak: null };
   else if (T.weak && elo && elo < T.weak.elo) T = { ...T, ...T.weak, strong: null, weak: null };
   if (legal === 1) return 'forced';
-  const isBest = u === best;
+  const isBest = u === best || mates;
   const loss = isBest ? 0 : Math.max(0, epBefore - epAfter);
   if (book && loss <= 0.05) return 'book';
   let base = isBest ? 'best' : loss <= 0.02 ? 'excellent' : loss <= 0.05 ? 'good' : loss <= 0.1 ? 'inaccuracy' : loss <= 0.2 ? 'mistake' : 'blunder';

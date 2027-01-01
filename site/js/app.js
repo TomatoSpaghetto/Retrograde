@@ -1,7 +1,7 @@
 import init, * as W from '../pkg/web.js';
 import { Board, placementToMap, mapToPlacement, miniBoard, sqFR } from './board.js';
 import { PIECES } from './pieces.js';
-import { Engine, LEVELS, THINK_TIMES, levelLimits, formatEval, winPct, BUILDS, engineAvailability, onEngineDownload } from './engine.js';
+import { Engine, LEVELS, THINK_TIMES, levelLimits, formatEval, winPct, BUILDS, engineAvailability, onEngineDownload, planSearch, whyFull } from './engine.js';
 import { engineSettings, updateEngineSettings, onEngineSettings, GRADES, gradeNodes } from './settings.js';
 import { cloudEval, tablebase, tablebaseEval, tablebaseText, pieceCount } from './cloud.js';
 import { importGames, looksLikeGameLink, parseImport, fromChesscom } from './imports.js';
@@ -43,8 +43,8 @@ let FEAT = { retro: false, vision: false };
 let board;
 const playProfile = () => { const s = engineSettings(); return { net: s.net, threads: s.threads, hash: s.hash }; };
 const searchProfile = () => ({ net: engineSettings().searchNet, threads: 1, hash: 16 });
-const bot = new Engine('bot', playProfile);
-const analyst = new Engine('analyst', playProfile);
+const bot = new Engine('bot', playProfile, { priority: 3 });
+const analyst = new Engine('analyst', playProfile, { priority: 1 });
 const evalCache = new EvalCache(gradeNodes());
 const grader = new Grader(evalCache, searchProfile);
 
@@ -157,6 +157,21 @@ function showStage(opts = {}) {
 }
 function closeStage() { document.body.classList.remove('stage-open'); }
 
+function watchNav() {
+  const nav = document.querySelector('.tabs');
+  if (!nav) return;
+  const root = document.documentElement.style;
+  const sync = () => {
+    if (!phoneLayout.matches) { root.removeProperty('--nav-space'); return; }
+    const h = Math.ceil(nav.getBoundingClientRect().height);
+    if (h > 20) root.setProperty('--nav-space', h + 'px');
+  };
+  if ('ResizeObserver' in window) new ResizeObserver(sync).observe(nav);
+  phoneLayout.addEventListener('change', sync);
+  addEventListener('orientationchange', sync);
+  sync();
+}
+
 function copyMoves(start, sans) {
   if (!sans?.length) { toast('No moves to copy yet'); return; }
   copyText(copyableMoves(start, sans), isStandardStart(start) ? 'Moves' : 'Moves (with the starting position)');
@@ -174,7 +189,8 @@ async function copyText(text, what) {
 }
 
 function setSeg(segId, attr, value) {
-  for (const b of $$(`#${segId} button`)) b.setAttribute('aria-selected', String(b.dataset[attr] === value));
+  const name = $(segId)?.getAttribute('role') === 'tablist' ? 'aria-selected' : 'aria-pressed';
+  for (const b of $$(`#${segId} button`)) b.setAttribute(name, String(b.dataset[attr] === value));
 }
 
 const TABS = ['setup', 'play', 'review', 'many', 'games', 'puzzles', 'lessons', 'progress', 'trace', 'path'];
@@ -203,6 +219,7 @@ function setTab(t, { push = true } = {}) {
   if (t === 'games') library?.onShow();
   if (t === 'many') many?.onShow();
   render();
+  if (t === 'play') resumeBot();
   analyze();
 }
 
@@ -333,9 +350,19 @@ function setSetupFen(fen, { keepReading = false } = {}) {
   S.edit.castle = { K: c.includes('K'), Q: c.includes('Q'), k: c.includes('k'), q: c.includes('q') };
   S.edit.ep = parts[3] && parts[3] !== '-' ? parts[3] : '-';
   S.setupFen = `${mapToPlacement(map)} ${S.edit.stm} ${c} ${S.edit.ep} ${parts[4] || 0} ${parts[5] || 1}`;
-  if (!keepReading) S.reading = null;
+  if (!keepReading) { S.reading = null; $('readBanner').hidden = true; }
   syncEditControls();
   validateSetup();
+}
+
+function epOptions(map, stm) {
+  const opts = ['-'];
+  for (let f = 0; f < 8; f++) {
+    const file = 'abcdefgh'[f];
+    if (stm === 'w' && map.get(file + '5') === 'p' && !map.get(file + '6') && !map.get(file + '7')) opts.push(file + '6');
+    if (stm === 'b' && map.get(file + '4') === 'P' && !map.get(file + '3') && !map.get(file + '2')) opts.push(file + '3');
+  }
+  return opts;
 }
 
 function syncEditControls() {
@@ -348,12 +375,7 @@ function syncEditControls() {
   }
   setSeg('stmSeg', 'stm', S.edit.stm);
   const sel = $('epSel');
-  const opts = ['-'];
-  for (let f = 0; f < 8; f++) {
-    const file = 'abcdefgh'[f];
-    if (S.edit.stm === 'w' && map.get(file + '5') === 'p' && !map.get(file + '6') && !map.get(file + '7')) opts.push(file + '6');
-    if (S.edit.stm === 'b' && map.get(file + '4') === 'P' && !map.get(file + '3') && !map.get(file + '2')) opts.push(file + '3');
-  }
+  const opts = epOptions(map, S.edit.stm);
   if (!opts.includes(S.edit.ep)) S.edit.ep = '-';
   sel.innerHTML = opts.map((o) => `<option value="${o}">${o === '-' ? 'None' : o}</option>`).join('');
   sel.value = S.edit.ep;
@@ -375,6 +397,7 @@ function onEdit(map) {
     const before = placementToMap(S.setupFen);
     for (const sq of Object.keys(S.reading.marks)) if (before.get(sq) !== map.get(sq)) delete S.reading.marks[sq];
   }
+  if (!epOptions(map, S.edit.stm).includes(S.edit.ep)) S.edit.ep = '-';
   S.setupFen = composeFen(map);
   syncEditControls();
   validateSetup();
@@ -393,17 +416,19 @@ function renderSetupBoard() {
   if (S.setupSub === 'moves' && S.loaded) {
     const { moves, pick, start_fen } = S.loaded;
     const fen = pick === 0 ? start_fen : moves[pick - 1].fen;
-    const mv = pick > 0 ? moves[pick - 1].u : null;
-    board.mode = 'view';
-    board.setMarks({});
-    board.setFen(fen, { lastMove: mv ? [mv.slice(0, 2), mv.slice(2, 4)] : null, check: info(fen).check });
-    $('status').textContent = statusForSetup();
-    return;
+    if (fenKey(fen) === fenKey(S.setupFen)) {
+      const mv = pick > 0 ? moves[pick - 1].u : null;
+      board.mode = 'view';
+      board.setMarks({});
+      board.setFen(fen, { lastMove: mv ? [mv.slice(0, 2), mv.slice(2, 4)] : null, check: info(fen).check });
+      $('status').textContent = statusForSetup();
+      return;
+    }
   }
   board.mode = S.setupSub === 'edit' ? 'edit' : 'view';
   board.setFen(S.setupFen, { animate: false });
   board.setMarks(S.reading?.marks || {});
-  $('status').textContent = statusForSetup();
+  $('status').textContent = statusForSetup() + (S.setupSub === 'moves' && S.loaded ? ' · edited since the moves were loaded; pick a move to go back to the game' : '');
 }
 
 function buildPalette() {
@@ -418,21 +443,27 @@ function buildPalette() {
   }).join('');
   pal.addEventListener('pointerdown', (e) => {
     const b = e.target.closest('button');
-    if (!b) return;
+    if (!b || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const t = b.dataset.tool || null;
     if (t && t !== 'x') {
-      const sx = e.clientX, sy = e.clientY;
+      const sx = e.clientX, sy = e.clientY, id = e.pointerId;
+      const done = () => {
+        window.removeEventListener('pointermove', mv);
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', done);
+      };
       const mv = (ev) => {
+        if (ev.pointerId !== id) return;
         if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
-          window.removeEventListener('pointermove', mv);
-          window.removeEventListener('pointerup', up);
+          done();
           if (S.setupSub !== 'edit') setSetupSub('edit');
           board.dragIn(ev, t);
         }
       };
-      const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); selectTool(t); };
+      const up = (ev) => { if (ev.pointerId !== id) return; done(); selectTool(t); };
       window.addEventListener('pointermove', mv);
       window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', done);
     } else selectTool(t);
   });
 }
@@ -444,10 +475,16 @@ function selectTool(t) {
 function loadMoves() {
   const text = $('movesText').value;
   const msg = $('movesMsg');
-  if (!text.trim()) { msg.className = 'msg warn'; msg.textContent = 'Paste some moves, a PGN or a FEN first.'; return; }
-  if (looksLikeGameLink(text)) { $('movesText').value = ''; $('importBox').value = text.trim(); runImport(text.trim()); return; }
+  if (!text.trim()) { msg.className = 'msg warn'; msg.textContent = 'Paste some moves, a PGN or a FEN first.'; return false; }
+  if (looksLikeGameLink(text)) { $('movesText').value = ''; $('importBox').value = text.trim(); runImport(text.trim()); return false; }
   const r = JSON.parse(W.parse_game(text));
-  if (!r.ok) { msg.className = 'msg bad'; msg.textContent = r.error; return; }
+  if (!r.ok) { msg.className = 'msg bad'; msg.textContent = r.error; return false; }
+  const fenGiven = !!r.headers?.FEN || /(?:^|\s)[pnbrqkPNBRQK1-8]{1,8}(?:\/[pnbrqkPNBRQK1-8]{1,8}){7}(?:\s|$)/.test(text);
+  if (!r.moves.length && !fenGiven) {
+    msg.className = 'msg bad';
+    msg.textContent = r.error || 'Couldn\'t find any moves or a FEN in that text, so nothing was changed.';
+    return false;
+  }
   S.loaded = { start_fen: r.start_fen, moves: r.moves, pick: r.moves.length, meta: null, pgn: text, headers: r.headers || {} };
   S.loadedAt = Date.now();
   const n = r.moves.length;
@@ -457,6 +494,7 @@ function loadMoves() {
   $('movesSlider').max = n;
   $('gotoReview').hidden = n === 0;
   pickLoaded(n);
+  return true;
 }
 
 let importCtl = null;
@@ -510,7 +548,7 @@ function showImportList(games, title) {
   const box = $('importList');
   box.innerHTML = (title ? `<h4>${esc(title)}</h4>` : '') + games.map((g, i) => {
     const bits = [g.result !== '*' ? g.result : null, g.title && g.white === '?' ? null : g.title ? playersText(g) : null, g.speed, dateText(g.date)].filter(Boolean);
-    const acc = g.accuracy && g.accuracy.white != null ? ` · accuracy ${g.accuracy.white.toFixed(1)} / ${g.accuracy.black.toFixed(1)}` : '';
+    const acc = g.accuracy && (g.accuracy.white != null || g.accuracy.black != null) ? ` · accuracy ${g.accuracy.white?.toFixed(1) ?? '–'} / ${g.accuracy.black?.toFixed(1) ?? '–'}` : '';
     const name = g.title ? `${esc(g.title)}` : esc(playersText(g));
     return `<button data-game="${i}"><span class="who">${name}</span><span class="sub">${esc(bits.join(' · ') + acc)}</span></button>`;
   }).join('');
@@ -527,18 +565,22 @@ function loadImported(g) {
     return;
   }
   $('movesText').value = g.pgn;
-  loadMoves();
-  if (!S.loaded) return;
+  if (!loadMoves() || !S.loaded) {
+    note.className = 'field-note bad';
+    note.textContent = `Couldn't read the moves of ${playersText(g)}.`;
+    return false;
+  }
   S.loaded.meta = {
     site: g.site, url: g.url, white: g.white, black: g.black, whiteElo: g.whiteElo, blackElo: g.blackElo,
     year: g.date ? g.date.getFullYear() : null, accuracy: g.accuracy,
   };
   if (g.ply != null && g.ply >= 0 && g.ply <= S.loaded.moves.length) pickLoaded(g.ply);
-  const acc = g.accuracy && g.accuracy.white != null ? ` ${g.site}'s accuracy: White ${g.accuracy.white.toFixed(1)}, Black ${g.accuracy.black.toFixed(1)}.` : '';
+  const acc = g.accuracy && (g.accuracy.white != null || g.accuracy.black != null) ? ` ${g.site}'s accuracy: White ${g.accuracy.white?.toFixed(1) ?? '–'}, Black ${g.accuracy.black?.toFixed(1) ?? '–'}.` : '';
   note.className = 'field-note';
   note.textContent = `${playersText(g)}, ${[g.result, g.speed, dateText(g.date)].filter(Boolean).join(', ')}.${acc} Pick a position below, then search from it.`;
   $('importList').hidden = true;
   snapshot();
+  return true;
 }
 
 function openSavedGame(raw, where = 'review', { ply = null, depth = null, evals = null, view = null } = {}) {
@@ -546,8 +588,7 @@ function openSavedGame(raw, where = 'review', { ply = null, depth = null, evals 
   g.site = raw.site || (/lichess\.org/.test(raw.url || '') ? 'lichess' : 'chess.com');
   if (ply != null) g.ply = ply;
   if (g.rules && g.rules !== 'chess') { toast('Only standard chess games can be opened here.'); return; }
-  loadImported(g);
-  if (!S.loaded?.meta) return;
+  if (!loadImported(g) || !S.loaded?.meta) { toast('Couldn\'t read that game\'s moves.'); return; }
   S.loaded.meta.from = 'games';
   if (where === 'review') {
     setTab('review');
@@ -592,15 +633,31 @@ function pickLoaded(pick) {
 let visionWorker = null;
 let visionSeq = 0;
 const visionWait = new Map();
+function visionReset(w, error) {
+  if (visionWorker !== w) return;
+  w.terminate();
+  visionWorker = null;
+  for (const [, r] of visionWait) r({ ok: false, error });
+  visionWait.clear();
+}
 function vision(type, payload, transfer = []) {
   if (!visionWorker) {
-    visionWorker = new Worker(new URL('./vision-worker.js', import.meta.url), { type: 'module' });
-    visionWorker.onmessage = (e) => { visionWait.get(e.data.id)?.(e.data.result); visionWait.delete(e.data.id); };
+    const w = new Worker(new URL('./vision-worker.js', import.meta.url), { type: 'module' });
+    w.onmessage = (e) => {
+      const r = e.data.result;
+      visionWait.get(e.data.id)?.(r);
+      visionWait.delete(e.data.id);
+      if (r && r.ok === false && /unreachable|RuntimeError|out of bounds|memory|wasm/i.test(String(r.error || ''))) visionReset(w, r.error);
+    };
+    w.onerror = (e) => { e.preventDefault?.(); visionReset(w, 'The screenshot reader stopped. Try again.'); };
+    visionWorker = w;
   }
+  const w = visionWorker;
   const id = ++visionSeq;
   return new Promise((resolve) => {
-    visionWait.set(id, resolve);
-    visionWorker.postMessage({ id, type, ...payload }, transfer);
+    const timer = setTimeout(() => { if (visionWait.has(id)) visionReset(w, 'Reading the screenshot took too long. Try again, or crop it closer to the board.'); }, 90000);
+    visionWait.set(id, (r) => { clearTimeout(timer); resolve(r); });
+    w.postMessage({ id, type, ...payload }, transfer);
   });
 }
 function shotPayload() {
@@ -784,21 +841,22 @@ function newGameFromSetup() {
   else newGame();
 }
 
-function newGame(start = S.setupFen, moves = []) {
+function newGame(start = S.setupFen, moves = [], ply = moves.length) {
   const inf = info(start);
-  if (!inf.ok) { toast(inf.error); return; }
+  if (!inf.ok) { toast(inf.error); return false; }
   coach?.reset();
   S.playGen++;
   bot.stop();
   S.thinking = false;
   S.hint = null;
-  S.game = { start: inf.fen, moves: moves.slice(), ply: moves.length };
+  S.game = { start: inf.fen, moves: moves.slice(), ply: Math.max(0, Math.min(moves.length, ply)) };
   S.gameAt = Date.now();
   S.coach = null;
   S.threat = null;
   if (vsBot()) S.orientation = S.userColor === 'w' ? 'white' : 'black';
   $('playMsg').textContent = '';
   if (S.tab === 'play') { render(); afterMove(); }
+  return true;
 }
 
 const gameFen = () => (S.game.ply === 0 ? S.game.start : S.game.moves[S.game.ply - 1].fen);
@@ -818,6 +876,18 @@ function gameOver(fen) {
 
 function renderPlay() {
   const pane = $('playSetup').closest('[data-pane]');
+  if (!S.game) {
+    board.mode = 'view';
+    board.setLegal(null);
+    board.setMarks({});
+    board.setFen(S.setupFen, {});
+    const why = info(S.setupFen).error;
+    $('status').textContent = why ? `The set-up position can't be played: ${why}` : 'Set up a position to play.';
+    $('playMoves').innerHTML = '';
+    renderPlay.list = '';
+    $('playOpening').textContent = '';
+    return;
+  }
   const started = S.game.moves.length > 0;
   if (started !== pane.classList.contains('started')) $('playSetup').open = !started;
   pane.classList.toggle('started', started);
@@ -825,6 +895,10 @@ function renderPlay() {
   const inf = info(fen);
   const last = S.game.ply > 0 ? S.game.moves[S.game.ply - 1].u : null;
   const over = gameOver(fen);
+  if (S.hint && S.hint.fen !== fen) {
+    S.hint = null;
+    if ($('playMsg').textContent.startsWith('Hint:')) $('playMsg').textContent = '';
+  }
   board.mode = 'play';
   board.setMarks({});
   const pk = S.coachOn ? coach?.C.peek : null;
@@ -866,7 +940,8 @@ function renderPlay() {
   else if (vsBot()) status = inf.turn === S.userColor ? 'Your move' : `${turnName(inf.turn)} to move`;
   else status = `${turnName(inf.turn)} to move`;
   $('status').textContent = status;
-  $('playMoves').innerHTML = moveListHtml(S.game.start, S.game.moves, S.game.ply);
+  const list = moveListHtml(S.game.start, S.game.moves, S.game.ply);
+  if (renderPlay.list !== list) { renderPlay.list = list; $('playMoves').innerHTML = list; }
   const trail = S.openingNames ? openingTrail(S.openingNames, [S.game.start, ...S.game.moves.slice(0, S.game.ply).map((m) => m.fen)]) : [];
   const o = trail[trail.length - 1];
   $('playOpening').textContent = o ? openingText(o) + (o.exact ? '' : ' · out of the named lines') : '';
@@ -953,7 +1028,8 @@ function renderCoach() {
   box.hidden = false;
   const st = coachState();
   box.className = 'coach' + (S.coach?.state === 'warn' ? ' warn' : '');
-  box.innerHTML = coach.html(st);
+  const html = coach.html(st);
+  if (renderCoach.html !== html || !box.firstChild) { renderCoach.html = html; box.innerHTML = html; }
 }
 
 function coachAfterMove() {
@@ -976,7 +1052,7 @@ async function updateThreat() {
   const inf = info(fen);
   const mine = S.opp === 'none' || inf.turn === S.userColor;
   if (!mine || gameOver(fen)) { note.hidden = true; return; }
-  if (S.threat?.fen === fen) return;
+  if (S.threat?.fen === fen) { note.hidden = !S.threat.loading && !note.textContent; return; }
   S.threat = { fen, t: null, loading: true };
   note.hidden = false;
   note.className = 'field-note';
@@ -993,11 +1069,19 @@ async function updateThreat() {
   }
 }
 
+function botsTurn() {
+  if (!S.game || !vsBot()) return false;
+  const fen = gameFen();
+  return !gameOver(fen) && info(fen).turn !== S.userColor && S.game.ply === S.game.moves.length && !S.coach;
+}
+
+function resumeBot() {
+  if (S.tab === 'play' && !S.thinking && botsTurn()) engineMove();
+}
+
 function afterMove() {
   if (!S.game || S.tab !== 'play') return;
-  const fen = gameFen();
-  const inf = info(fen);
-  if (vsBot() && !gameOver(fen) && inf.turn !== S.userColor && S.game.ply === S.game.moves.length) engineMove();
+  resumeBot();
   analyze();
   updateThreat();
   coachAfterMove();
@@ -1014,7 +1098,7 @@ function engineMove() {
   bot.go(fen, { ...levelLimits(S.level, S.think), options: lv.opts }).then((r) => {
     if (gen !== S.playGen) return;
     S.thinking = false;
-    if (!r.best) { render(); return; }
+    if (!r.best || !S.game || gameFen() !== fen || S.game.ply !== S.game.moves.length) { render(); return; }
     const res = JSON.parse(W.apply_uci(fen, r.best));
     if (!res.ok) { render(); return; }
     S.game.moves.length = S.game.ply;
@@ -1027,6 +1111,7 @@ function engineMove() {
     updateThreat();
     coachAfterMove();
   }).catch((err) => {
+    if (gen !== S.playGen || err?.message === 'cancelled') return;
     S.thinking = false;
     $('playMsg').className = 'msg bad';
     $('playMsg').textContent = 'Stockfish couldn\'t start: ' + err.message;
@@ -1044,6 +1129,7 @@ async function maiaPlay() {
     const r = await maiaMove(S.maiaElo, { history, legal: info(fen).legal.map((m) => m.u) });
     if (gen !== S.playGen) return;
     S.thinking = false;
+    if (!S.game || gameFen() !== fen || S.game.ply !== S.game.moves.length) { render(); return; }
     const res = r.move && JSON.parse(W.apply_uci(fen, r.move));
     if (!res?.ok) { render(); return; }
     S.game.moves.length = S.game.ply;
@@ -1099,9 +1185,9 @@ async function hint() {
   $('playMsg').textContent = 'Thinking about a hint…';
   try {
     const r = await analyst.go(fen, { movetime: 1200 });
-    if (!r.best || gameFen() !== fen) { $('playMsg').textContent = ''; return; }
+    if (!r.best || !S.game || gameFen() !== fen) { $('playMsg').textContent = ''; return; }
     show(r.best);
-  } catch (err) { $('playMsg').textContent = 'Stockfish couldn\'t start: ' + err.message; }
+  } catch (err) { $('playMsg').textContent = err?.message === 'cancelled' ? '' : 'Stockfish couldn\'t start: ' + err.message; }
   if (S.analysis) S.analysis.running = false;
   analyze();
 }
@@ -1167,7 +1253,7 @@ function updateEvalBar() {
   if (S.replay && S.replay.owner === S.tab) {
     const g = findGame(S.replay);
     ev = g?.grade?.evals?.[S.replay.ply] || null;
-  } else if (S.tab === 'play' && S.evalOn && S.analysis?.fen === gameFen()) ev = bestPlayEval().ev;
+  } else if (S.tab === 'play' && S.game && S.evalOn && S.analysis?.fen === gameFen()) ev = bestPlayEval().ev;
   else if (S.tab === 'review') ev = review?.currentEval() || null;
   bar.classList.toggle('off', !ev);
   const orientation = orientationFor(S.tab);
@@ -1291,6 +1377,31 @@ function autoSearchEngines() {
   return Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 3));
 }
 
+function searchPlan({ net = engineSettings().searchNet, count = engineSettings().searchEngines, hash = 32 } = {}) {
+  return planSearch({ net, count, auto: autoSearchEngines(), hash });
+}
+
+const wake = { lock: null, owners: new Set() };
+async function syncWake() {
+  try {
+    if (wake.owners.size && !wake.lock && navigator.wakeLock && document.visibilityState === 'visible') {
+      const lock = await navigator.wakeLock.request('screen');
+      if (!wake.owners.size) { lock.release().catch(() => {}); return; }
+      wake.lock = lock;
+      lock.addEventListener?.('release', () => { if (wake.lock === lock) wake.lock = null; });
+    } else if (!wake.owners.size && wake.lock) {
+      const lock = wake.lock;
+      wake.lock = null;
+      await lock.release();
+    }
+  } catch { wake.lock = null; }
+}
+function keepAwake(owner, on) {
+  if (on) wake.owners.add(owner); else wake.owners.delete(owner);
+  syncWake();
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncWake(); });
+
 function applySearchSettings() {
   const nodes = gradeNodes();
   if (evalCache.nodes !== nodes) { evalCache.clear(); evalCache.nodes = nodes; }
@@ -1350,7 +1461,8 @@ async function syncEngineDialog() {
   $('searchNet').value = s.searchNet === 'full' && a.full ? 'full' : 'lite';
   $('searchNet').querySelector('[value="full"]').disabled = !a.full;
   const sel = $('searchEngines');
-  const opts = [`<option value="0">Automatic (${autoSearchEngines()})</option>`];
+  const plan = await searchPlan({ count: 0 });
+  const opts = [`<option value="0">Automatic (${plan.k}${plan.threads > 1 ? ` × ${plan.threads} threads` : ''})</option>`];
   for (let n = 1; n <= Math.max(1, a.cores - 1); n++) opts.push(`<option value="${n}">${n}</option>`);
   sel.innerHTML = opts.join('');
   sel.value = String(Math.min(s.searchEngines, Math.max(1, a.cores - 1)) || 0);
@@ -1398,11 +1510,15 @@ function bindEngineDialog() {
     renderEngineChip();
   });
   onEngineDownload((p) => {
+    if (p.memory) {
+      toast('This device is short on memory, so some of the analysis uses the lite network.', { ms: 5000 });
+      return;
+    }
     if (p.failed) {
       S.download = null;
-      toast('The full Stockfish network couldn\'t load here, so the lite one is running instead.');
+      toast(`The full Stockfish network couldn't start here (${whyFull(p.failed)}), so the lite one is running. It tries again in a few minutes.`, { ms: 6000 });
       $('engineStatus').className = 'msg bad';
-      $('engineStatus').textContent = `The full network couldn't load (${p.failed}). Lite is running instead.`;
+      $('engineStatus').textContent = `The full network couldn't start (${p.failed}). Lite is running instead.`;
     } else {
       S.download = p.done ? null : p;
       if (dlg.open) {
@@ -1496,7 +1612,7 @@ async function runSearch(owner) {
   }
   timeBox.removeAttribute('aria-invalid');
   stopSearch(owner, { silent: true });
-  grader.cancelAll();
+  grader.cancel(owner);
   applySearchSettings();
   if (S.replay?.owner === owner) S.replay = null;
   const mode = isPath ? S.pathMode : S.traceMode;
@@ -1554,8 +1670,7 @@ async function runSearch(owner) {
 
 async function runGuided(run) {
   const owner = run.owner;
-  const es = engineSettings();
-  const engines = es.searchEngines || autoSearchEngines();
+  const engines = (await searchPlan({ hash: 16 })).k;
   const book = await loadBook();
   if (S.results[owner] !== run || run.status !== 'searching') return;
   const nodes = evalCache.nodes;
@@ -1695,7 +1810,7 @@ function gradeRun(run) {
   for (const g of run.games) {
     if (g.grade || g.grading) continue;
     g.grading = true;
-    grader.grade([run.start, ...g.fens], (d, t) => { g.gradeStep = d / t; throttledResults(run.owner); })
+    grader.grade([run.start, ...g.fens], (d, t) => { g.gradeStep = d / t; throttledResults(run.owner); }, run.owner)
       .then((res) => { g.grade = res; g.grading = false; throttledResults(run.owner); if (S.replay) updateEvalBar(); })
       .catch((err) => {
         g.grading = false;
@@ -1788,7 +1903,7 @@ function renderResults(owner) {
 
   if (run.games.length) {
     const pending = run.games.filter((g) => !g.grade).length;
-    html += `<div class="sortbar"><span>Sort by</span><div class="seg" data-sort-owner="${owner}"><button data-sort="grade" aria-selected="${run.sort === 'grade'}">Best graded</button><button data-sort="length" aria-selected="${run.sort === 'length'}">Shortest</button></div></div>`;
+    html += `<div class="sortbar"><span>Sort by</span><div class="seg" data-sort-owner="${owner}"><button data-sort="grade" aria-pressed="${run.sort === 'grade'}">Best graded</button><button data-sort="length" aria-pressed="${run.sort === 'length'}">Shortest</button></div></div>`;
     if (run.gradeErr) html += `<p class="msg warn small">Couldn't grade: ${esc(run.gradeErr)}</p>`;
     else if (pending) html += `<p class="msg muted small">Grading with Stockfish: ${run.games.length - pending} of ${run.games.length} done.</p>`;
     html += `<ol class="games">`;
@@ -1854,6 +1969,7 @@ function onResultsClick(owner, e) {
     S.opp = 'none';
     setSeg('oppSeg', 'opp', 'none');
     $('engineOpts').hidden = true;
+    syncOpponent();
     newGame(run.start, moves);
     setTab('play');
   }
@@ -1922,7 +2038,9 @@ function nav(where) {
     bot.stop();
     S.thinking = false;
     S.coach = null;
+    renderCoach();
     render();
+    resumeBot();
     analyze();
     updateThreat();
     return;
@@ -1940,8 +2058,15 @@ function snapshotState() {
     opp: S.opp, userColor: S.userColor, level: S.level, levels: 2, think: S.think, evalOn: S.evalOn, arrowOn: S.arrowOn, linesOn: S.linesOn,
     threatOn: S.threatOn, coachOn: S.coachOn, maiaElo: S.maiaElo,
     A: S.A, B: S.B, side: S.side, match: S.match, ignoreStm: S.ignoreStm, traceMode: S.traceMode, pathMode: S.pathMode,
-    movesText: $('movesText').value, loadedMeta: S.loaded?.meta || null, gameAt: S.gameAt || 0, loadedAt: S.loadedAt || 0,
+    movesText: keptMovesText(), loadedMeta: S.loaded?.meta || null, gameAt: S.gameAt || 0, loadedAt: S.loadedAt || 0,
   };
+}
+
+function keptMovesText() {
+  const text = $('movesText').value;
+  if (text.length <= 200000) return text;
+  if (!S.loaded?.moves?.length) return '';
+  try { return W.to_pgn(S.loaded.start_fen, JSON.stringify(S.loaded.moves.map((m) => m.u)), 'Loaded game'); } catch { return ''; }
 }
 let snapTimer = null;
 function snapshot() {
@@ -1964,6 +2089,7 @@ function playFrom(start, moves, { both = false } = {}) {
   const fen = moves.length ? moves[moves.length - 1].fen : start;
   if (both) { S.opp = 'none'; setSeg('oppSeg', 'opp', 'none'); $('engineOpts').hidden = true; }
   else if (vsBot()) { S.userColor = info(fen).turn === 'b' ? 'b' : 'w'; setSeg('colorSeg', 'color', S.userColor); }
+  syncOpponent();
   setTab('play');
   newGame(start, moves);
   if (!vsBot()) S.orientation = info(fen).turn === 'b' ? 'black' : 'white';
@@ -1985,7 +2111,7 @@ function trainingContext(tab) {
     setOrientation: (o) => { S.orient[tab] = o; },
     startFen: START, setupFen: () => S.setupFen,
     loadedGame: () => S.loaded, playGame: () => S.game, loadedAt: () => S.loadedAt || 0, playAt: () => S.gameAt || 0,
-    engineSettings, autoEngines: autoSearchEngines, loadBook,
+    engineSettings, autoEngines: autoSearchEngines, searchPlan, keepAwake, loadBook,
     myNames, rememberName,
     playFrom: (start, moves) => playFrom(start, moves, { both: S.tab === 'puzzles' }),
     addMistakes: (cards) => addMistakeCards(cards),
@@ -2037,7 +2163,7 @@ function bindUi() {
   for (const ev of ['dragleave', 'drop']) $('drop').addEventListener(ev, () => $('drop').classList.remove('over'));
   $('drop').addEventListener('drop', (e) => { e.preventDefault(); loadImageFile(e.dataTransfer.files[0]); });
   window.addEventListener('dragover', (e) => { if (S.tab === 'setup') e.preventDefault(); });
-  window.addEventListener('drop', (e) => { if (S.tab === 'setup' && e.dataTransfer?.files?.[0]) { e.preventDefault(); loadImageFile(e.dataTransfer.files[0]); } });
+  window.addEventListener('drop', (e) => { if (S.tab === 'setup' && !e.defaultPrevented && e.dataTransfer?.files?.[0]) { e.preventDefault(); loadImageFile(e.dataTransfer.files[0]); } });
   document.addEventListener('paste', (e) => {
     if (S.tab !== 'setup') return;
     const items = [...(e.clipboardData?.items || [])];
@@ -2093,7 +2219,11 @@ function bindUi() {
   for (const b of $$('[data-goto]')) b.addEventListener('click', () => {
     if (!validateSetup()) return;
     const t = b.dataset.goto;
-    if (t === 'play') { setTab('play'); newGameFromSetup(); }
+    if (t === 'play') {
+      if (vsBot()) { S.userColor = info(S.setupFen).turn === 'b' ? 'b' : 'w'; setSeg('colorSeg', 'color', S.userColor); syncPlaySummary(); }
+      setTab('play');
+      newGameFromSetup();
+    }
     else if (t === 'review') { setTab('review'); review.reviewNow('loaded'); }
     else if (t === 'path') {
       if (!S.A) S.A = info(S.setupFen).fen; else S.B = info(S.setupFen).fen;
@@ -2155,24 +2285,28 @@ function bindUi() {
     const c = S.coach;
     if (!b || !c) return;
     S.coach = null;
-    if (b.dataset.coach === 'play') { coach.C.verdict = c.v || null; commitUserMove(c.u); }
-    else toast(`Took back ${c.san}`);
+    if (b.dataset.coach === 'play' && S.game && gameFen() === c.fen) { coach.C.verdict = c.v || null; commitUserMove(c.u); }
+    else if (b.dataset.coach !== 'play') toast(`Took back ${c.san}`);
     renderCoach();
     render();
+    resumeBot();
   });
   $('newGame').addEventListener('click', () => {
     const prev = S.game?.moves.length ? { start: S.game.start, moves: S.game.moves.slice(), ply: S.game.ply } : null;
-    newGameFromSetup();
-    if (prev) toast('New game started.', { action: 'Undo', onAction: () => { newGame(prev.start, prev.moves); if (prev.ply !== prev.moves.length) { S.game.ply = prev.ply; render(); } toast('Game restored.'); } });
+    const h = setupHistory();
+    const ok = h ? newGame(h.start, h.moves) : newGame();
+    if (ok && prev) toast('New game started.', { action: 'Undo', onAction: () => { newGame(prev.start, prev.moves, prev.ply); toast('Game restored.'); } });
   });
   $('takeback').addEventListener('click', takeback);
   $('hint').addEventListener('click', hint);
   $('playMoves').addEventListener('click', (e) => {
     const b = e.target.closest('[data-ply]');
-    if (!b) return;
-    S.game.ply = +b.dataset.ply;
+    if (!b || !S.game) return;
+    S.game.ply = Math.max(0, Math.min(S.game.moves.length, +b.dataset.ply));
     S.playGen++; bot.stop(); S.thinking = false;
-    render(); analyze();
+    S.coach = null;
+    renderCoach();
+    render(); resumeBot(); analyze(); updateThreat();
   });
   $('copyMoves').addEventListener('click', () => copyMoves(S.game?.start, S.game?.moves.map((m) => m.s)));
   $('copyLoadedMoves').addEventListener('click', () => copyMoves(S.loaded?.start_fen, S.loaded?.moves.map((m) => m.s)));
@@ -2236,15 +2370,20 @@ function bindUi() {
   $('stageClose').addEventListener('click', closeStage);
   document.addEventListener('click', (e) => { if (e.target === document.body && document.body.classList.contains('stage-open')) closeStage(); });
   phoneLayout.addEventListener('change', () => { if (!phoneLayout.matches) closeStage(); });
+  watchNav();
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && document.body.classList.contains('stage-open') && !document.querySelector('dialog[open]')) { closeStage(); return; }
-    const tag = document.activeElement?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (e.key === 'ArrowLeft') { nav(e.shiftKey ? 'prevkey' : 'prev'); e.preventDefault(); }
-    else if (e.key === 'ArrowRight') { nav(e.shiftKey ? 'nextkey' : 'next'); e.preventDefault(); }
-    else if (e.key === 'Home') nav('first');
-    else if (e.key === 'End') nav('last');
-    else if (e.key === 'f' || e.key === 'F') $('flip').click();
+    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    const el = document.activeElement;
+    const typing = !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT'
+      || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file'].includes(el.type)));
+    if (typing || document.querySelector('dialog[open]')) return;
+    const stepping = !$('navs').hidden;
+    if (e.key === 'ArrowLeft' && stepping) { nav(e.shiftKey ? 'prevkey' : 'prev'); e.preventDefault(); }
+    else if (e.key === 'ArrowRight' && stepping) { nav(e.shiftKey ? 'nextkey' : 'next'); e.preventDefault(); }
+    else if (e.key === 'Home' && stepping) { nav('first'); e.preventDefault(); }
+    else if (e.key === 'End' && stepping) { nav('last'); e.preventDefault(); }
+    else if ((e.key === 'f' || e.key === 'F') && !e.shiftKey) $('flip').click();
   });
   window.addEventListener('hashchange', () => setTab(location.hash.slice(1), { push: false }));
   document.addEventListener('click', (e) => {

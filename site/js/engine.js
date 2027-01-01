@@ -13,6 +13,120 @@ export const BUILDS = {
 };
 
 export const DEFAULT_PROFILE = { net: 'lite', threads: 1, hash: 32 };
+
+const NAV = globalThis.navigator || {};
+const UA = NAV.userAgent || '';
+const PHONE = /iPhone|iPad|iPod|Android|Mobile|Silk|Kindle/i.test(UA) || (/Macintosh/.test(UA) && (NAV.maxTouchPoints || 0) > 1);
+const GB = NAV.deviceMemory || (PHONE ? 3 : 8);
+export const DEVICE = Object.freeze({
+  phone: PHONE,
+  memory: GB,
+  budget: PHONE ? Math.min(700, Math.round(GB * 220)) : GB <= 2 ? 700 : GB <= 4 ? 1400 : 3200,
+  cores: Math.max(1, NAV.hardwareConcurrency || 4),
+});
+
+export function engineCost(net, multi = false, threads = 1, hash = 32) {
+  const full = net === 'full';
+  return (full ? 360 : 60) + hash + (multi ? (full ? 45 : 10) * Math.max(0, threads - 1) : 0);
+}
+
+let lost = 0, beat = 0, beating = null;
+function heartbeat() {
+  if (beating) return;
+  beat = performance.now();
+  beating = setInterval(() => {
+    const now = performance.now();
+    if (now - beat > 4000) lost += now - beat - 1000;
+    beat = now;
+  }, 1000);
+}
+
+let lastActive = 0;
+export function activeNow() {
+  heartbeat();
+  const now = performance.now();
+  const gap = now - beat;
+  lastActive = Math.max(lastActive, now - lost - (gap > 4000 ? gap - 1000 : 0));
+  return lastActive;
+}
+
+export function activeTimeout(fn, ms) {
+  const due = activeNow() + ms;
+  let t = null, off = false;
+  const tick = () => {
+    if (off) return;
+    const left = due - activeNow();
+    if (left > 20) t = setTimeout(tick, Math.min(left, 1500));
+    else { off = true; fn(); }
+  };
+  t = setTimeout(tick, Math.min(ms, 1500));
+  return () => { off = true; clearTimeout(t); };
+}
+
+const TROUBLE_MS = 10 * 60000;
+let trouble = null;
+export function fullNetTrouble() {
+  return trouble && performance.now() - trouble.at < TROUBLE_MS ? trouble.reason : null;
+}
+function noteTrouble(reason) {
+  const fresh = !fullNetTrouble();
+  trouble = { at: performance.now(), reason };
+  return fresh;
+}
+export function clearFullNetTrouble() { trouble = null; }
+
+export function whyFull(reason) {
+  const r = String(reason || '');
+  if (/memory|allocat|RangeError/i.test(r)) return 'not enough memory';
+  if (/stall|download|fetch|network|cut short|reach/i.test(r)) return 'the download didn\'t finish';
+  if (/start|answer/i.test(r)) return 'it didn\'t start';
+  return r || 'unknown trouble';
+}
+
+export class NetError extends Error {
+  constructor(reason) {
+    super(`the full network couldn't start (${reason})`);
+    this.net = 'full';
+    this.reason = reason;
+  }
+}
+
+const live = new Set();
+const memoryIn = (skip) => { let s = 0; for (const e of live) if (e !== skip) s += e.cost || 0; return s; };
+export function engineMemory() { return { used: memoryIn(null), budget: DEVICE.budget, engines: live.size }; }
+
+function makeRoom(self, cost) {
+  const need = () => memoryIn(self) + cost - DEVICE.budget;
+  if (need() <= 0) return true;
+  const others = [...live].filter((e) => e !== self).sort((a, b) => a.lastUsed - b.lastUsed);
+  const idle = others.filter((e) => e.idle() && e.priority <= self.priority);
+  const busy = others.filter((e) => !e.idle() && !e.strict && e.priority <= 1 && e.priority < self.priority);
+  const spare = [...idle, ...busy];
+  if (spare.reduce((a, e) => a + (e.cost || 0), 0) < need()) return false;
+  for (const e of spare) {
+    if (need() <= 0) break;
+    e.terminate();
+  }
+  return need() <= 0;
+}
+
+export async function planSearch({ net = 'lite', count = 0, auto = 2, hash = 32 } = {}) {
+  const a = await engineAvailability();
+  let use = net === 'full' && a.full ? 'full' : 'lite';
+  let why = net === 'full' && !a.full ? 'unavailable' : null;
+  const t = use === 'full' ? fullNetTrouble() : null;
+  if (t) { use = 'lite'; why = t; }
+  const want = Math.max(1, Math.min(6, count || auto));
+  const room = DEVICE.budget * 0.9;
+  if (use === 'full' && engineCost('full', false, 1, hash) > room) { use = 'lite'; why = 'memory'; }
+  let k = Math.max(1, Math.min(want, Math.floor(room / engineCost(use, false, 1, hash))));
+  let threads = 1;
+  if (use === 'full' && k < want && a.multi.full) {
+    threads = Math.max(1, Math.min(4, DEVICE.cores - 1, Math.ceil(want / k)));
+    while (threads > 1 && k * engineCost('full', true, threads, hash) > room) threads--;
+  }
+  return { net: use, k, threads, why };
+}
 const CDN_WORKER = `
 const bytesUrl = ${JSON.stringify(CDN + 'stockfish-19-lite-wasm@19.0.1/stockfish-19-lite-single.wasm.js')};
 const engineUrls = ${JSON.stringify(ENGINE_URLS)};
@@ -62,7 +176,12 @@ function engineWorkerFactory() {
 const present = new Map();
 function hasFile(name) {
   if (!present.has(name)) {
-    present.set(name, fetch(VENDOR + name, { method: 'HEAD', cache: 'no-store' }).then((r) => r.ok, () => false));
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 6000);
+    const p = fetch(VENDOR + name, { method: 'HEAD', cache: 'no-store', signal: ctl.signal })
+      .then((r) => ({ ok: r.ok, sure: r.ok || r.status === 404 }), () => ({ ok: false, sure: false }))
+      .then((x) => { clearTimeout(timer); if (!x.sure) setTimeout(() => { if (present.get(name) === p) present.delete(name); }, 30000); return x.ok; });
+    present.set(name, p);
   }
   return present.get(name);
 }
@@ -78,19 +197,39 @@ export function engineAvailability() {
         hasFile(BUILDS.full.single), hasFile(BUILDS.full.single.replace(/\.js$/, '.wasm')),
         hasFile(BUILDS.lite.multi), hasFile(BUILDS.full.multi), hasFile(BUILDS.full.multi.replace(/\.js$/, '.wasm')),
       ]);
+      if (![fullJs, fullWasm, liteMt, fullMt, fullMtWasm].every(Boolean)) setTimeout(() => { availability = null; }, 30000);
       return { local: true, full: fullJs && fullWasm, multi: { lite: isolated && liteMt, full: isolated && fullMt && fullMtWasm && fullJs && fullWasm }, isolated, cores };
     })();
   }
   return availability;
 }
 
-async function resolveBuild(profile) {
+async function resolveBuild(profile, eng, gen) {
   const want = { ...DEFAULT_PROFILE, ...profile };
-  if (customFactory) return { net: 'lite', multi: false, file: BUILDS.lite.single, threads: 1, fellBack: false };
+  const hash = want.hash || 32;
+  if (customFactory) return { net: 'lite', multi: false, file: BUILDS.lite.single, threads: 1, fellBack: false, cost: engineCost('lite', false, 1, hash) };
   const a = await engineAvailability();
-  const net = want.net === 'full' && a.full ? 'full' : 'lite';
-  const multi = a.multi[net] && (want.threads > 1 || net === 'full');
-  return { net, multi, file: BUILDS[net][multi ? 'multi' : 'single'], threads: multi ? Math.max(1, want.threads) : 1, fellBack: net !== want.net };
+  let net = want.net === 'full' && a.full ? 'full' : 'lite';
+  let why = want.net === 'full' && !a.full ? 'unavailable' : null;
+  if (net === 'full' && fullNetTrouble()) {
+    if (eng?.strict) throw new NetError(fullNetTrouble());
+    net = 'lite';
+    why = fullNetTrouble();
+  }
+  const shape = (n) => {
+    const multi = a.multi[n] && (want.threads > 1 || n === 'full');
+    const threads = multi ? Math.max(1, want.threads) : 1;
+    return { net: n, multi, threads, file: BUILDS[n][multi ? 'multi' : 'single'], cost: engineCost(n, multi, threads, hash) };
+  };
+  let b = shape(net);
+  const current = eng && (gen == null || gen === eng.gen);
+  if (current && !makeRoom(eng, b.cost) && net === 'full' && !eng.strict && eng.priority < 3) {
+    b = shape('lite');
+    why = 'memory';
+    makeRoom(eng, b.cost);
+  }
+  if (current) { eng.cost = b.cost; live.add(eng); }
+  return { ...b, fellBack: b.net !== want.net, why };
 }
 
 const downloadSubs = new Set();
@@ -119,48 +258,96 @@ function fullNet(file) {
   return nets.get(wasm);
 }
 
+const STALL_MS = 20000;
+let streamToCache = typeof TransformStream === 'function';
+
 async function downloadNet(wasm) {
   const url = VENDOR + wasm;
   const expected = expectedBytes(wasm);
   let cache = null;
   try { cache = await caches.open(NET_CACHE); } catch {}
-  if (cache) {
+  const fromCache = async () => {
+    if (!cache) return null;
     try {
       const hit = await cache.match(url);
-      if (hit) {
-        const blob = await hit.blob();
-        if (blob.size && blob.size === +hit.headers.get('x-net-size') && (!expected || blob.size === expected)) {
-          return URL.createObjectURL(blob.type === 'application/wasm' ? blob : new Blob([blob], { type: 'application/wasm' }));
-        }
-        await cache.delete(url);
+      if (!hit) return null;
+      const blob = await hit.blob();
+      if (blob.size && blob.size === +hit.headers.get('x-net-size') && (!expected || blob.size === expected)) {
+        return URL.createObjectURL(blob.type === 'application/wasm' ? blob : new Blob([blob], { type: 'application/wasm' }));
       }
+      await cache.delete(url);
     } catch {}
-  }
-  const res = await fetch(url);
-  if (!res.ok || !res.body) throw new Error(`the download failed (${res.status})`);
-  const plain = !res.headers.get('content-encoding');
-  const length = plain ? +res.headers.get('content-length') || 0 : 0;
-  const total = expected || length;
-  const reader = res.body.getReader();
-  const chunks = [];
-  let loaded = 0, shown = 0;
-  emitDownload({ net: 'full', loaded, total, percent: 0, done: false });
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    loaded += value.byteLength;
-    if (performance.now() - shown > 250) {
-      shown = performance.now();
-      emitDownload({ net: 'full', loaded, total, percent: total ? Math.min(1, loaded / total) : 0, done: false });
+    return null;
+  };
+  const hit = await fromCache();
+  if (hit) return hit;
+  let last = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { return await fetchNet(url, expected, cache, fromCache); } catch (err) {
+      last = err;
+      if (err?.fatal) break;
     }
   }
-  if (length && loaded !== length) throw new Error('the download was cut short');
-  const blob = new Blob(chunks, { type: 'application/wasm' });
-  chunks.length = 0;
-  emitDownload({ net: 'full', loaded, total: loaded, percent: 1, done: true });
-  cache?.put(url, new Response(blob, { headers: { 'Content-Type': 'application/wasm', 'x-net-size': String(blob.size) } })).catch(() => {});
-  return URL.createObjectURL(blob);
+  throw last;
+}
+
+async function fetchNet(url, expected, cache, fromCache) {
+  const ctl = new AbortController();
+  let moved = activeNow(), stalled = false;
+  const dog = setInterval(() => {
+    if (activeNow() - moved > STALL_MS) { stalled = true; ctl.abort(); }
+  }, 1000);
+  try {
+    const res = await fetch(url, { signal: ctl.signal });
+    if (!res.ok || !res.body) throw Object.assign(new Error(`the download failed (${res.status})`), { fatal: res.status === 404 });
+    const plain = !res.headers.get('content-encoding');
+    const length = plain ? +res.headers.get('content-length') || 0 : 0;
+    const total = expected || length;
+    let loaded = 0, shown = 0;
+    moved = activeNow();
+    emitDownload({ net: 'full', loaded, total, percent: 0, done: false });
+    const count = (chunk) => {
+      loaded += chunk.byteLength;
+      moved = activeNow();
+      if (performance.now() - shown > 250) {
+        shown = performance.now();
+        emitDownload({ net: 'full', loaded, total, percent: total ? Math.min(1, loaded / total) : 0, done: false });
+      }
+    };
+    let out = null;
+    if (cache && total && streamToCache) {
+      const body = res.body.pipeThrough(new TransformStream({ transform(chunk, c) { count(chunk); c.enqueue(chunk); } }));
+      try {
+        await cache.put(url, new Response(body, { headers: { 'Content-Type': 'application/wasm', 'x-net-size': String(total) } }));
+      } catch (err) {
+        if (!stalled && err?.name !== 'AbortError') streamToCache = false;
+        throw err;
+      }
+      out = await fromCache();
+      if (!out) throw new Error('the download was cut short');
+    } else {
+      const reader = res.body.getReader();
+      const chunks = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        count(value);
+      }
+      if ((length && loaded !== length) || (expected && loaded !== expected)) throw new Error('the download was cut short');
+      const blob = new Blob(chunks, { type: 'application/wasm' });
+      chunks.length = 0;
+      cache?.put(url, new Response(blob, { headers: { 'Content-Type': 'application/wasm', 'x-net-size': String(blob.size) } })).catch(() => {});
+      out = URL.createObjectURL(blob);
+    }
+    emitDownload({ net: 'full', loaded, total: loaded, percent: 1, done: true });
+    return out;
+  } catch (err) {
+    if (stalled) throw new Error('the download stalled');
+    throw err;
+  } finally {
+    clearInterval(dog);
+  }
 }
 
 function parseInfo(line, whiteToMove) {
@@ -186,19 +373,30 @@ function parseInfo(line, whiteToMove) {
   return info;
 }
 
+let memoryNoted = false;
+
 export class Engine {
-  constructor(name = 'engine', profile = DEFAULT_PROFILE) {
+  constructor(name = 'engine', profile = DEFAULT_PROFILE, { strict = false, priority = 2 } = {}) {
     this.name = name;
     this.profile = profile;
+    this.strict = strict;
+    this.priority = priority;
     this.build = null;
     this.uciOptions = {};
     this.worker = null;
     this.listeners = new Set();
     this.queue = Promise.resolve();
     this.busy = false;
+    this.pending = 0;
+    this.booting = false;
+    this.cost = 0;
+    this.lastUsed = 0;
+    this.heard = 0;
     this.ready = null;
     this.options = {};
     this.seq = 0;
+    this.stopBefore = 0;
+    this.epoch = 0;
     this.stopped = false;
     this.gen = 0;
     this.crashes = 0;
@@ -206,65 +404,96 @@ export class Engine {
     this.lastCrash = null;
   }
 
+  want() { return { ...DEFAULT_PROFILE, ...(typeof this.profile === 'function' ? this.profile() : this.profile) }; }
+
+  idle() { return !this.strict && !this.busy && !this.pending && !this.booting; }
+
   start() {
     if (this.ready) return this.ready;
     const gen = this.gen;
-    this.ready = new Promise(async (resolve, reject) => {
-      this.failStart = reject;
-      let make, build;
-      try {
-        make = await engineWorkerFactory();
-        build = await resolveBuild(typeof this.profile === 'function' ? this.profile() : this.profile);
-      } catch (err) { reject(err); return; }
-      if (gen !== this.gen) { reject(new Error('cancelled')); return; }
-      const want = { ...DEFAULT_PROFILE, ...(typeof this.profile === 'function' ? this.profile() : this.profile) };
-      let fell = false, up = false, slow = null;
-      const failed = (msg) => {
-        if (up) { if (gen === this.gen) this.crash(msg); return; }
-        if (fell) return;
-        clearTimeout(slow);
-        if (build.net === 'full' && gen === this.gen) {
-          fell = true;
-          this.worker?.terminate();
-          this.ready = null;
-          const was = this.profile;
-          this.profile = { ...want, net: 'lite' };
-          this.start().then(() => { this.profile = was; this.build.fellBack = true; resolve(); }, reject);
-          emitDownload({ net: 'full', failed: msg });
-          return;
-        }
-        reject(new Error(msg));
-      };
-      if (build.net === 'full' && !customFactory) {
-        try { build.wasm = await fullNet(build.file); } catch (err) {
-          if (gen === this.gen) failed(err?.message || 'the download failed');
-          else reject(new Error('cancelled'));
-          return;
-        }
-        if (gen !== this.gen) { reject(new Error('cancelled')); return; }
+    this.booting = true;
+    let abort;
+    const aborted = new Promise((_, reject) => { abort = reject; });
+    aborted.catch(() => {});
+    this.failStart = (err) => abort(err);
+    const p = Promise.race([this.boot(gen), aborted]).finally(() => {
+      if (gen === this.gen) { this.booting = false; this.failStart = null; }
+    });
+    this.ready = p;
+    p.catch(() => { if (this.ready === p) { this.ready = null; this.dropWorker(); } });
+    return p;
+  }
+
+  async boot(gen) {
+    const make = await engineWorkerFactory();
+    const want = this.want();
+    const build = await resolveBuild(want, this, gen);
+    if (gen !== this.gen) throw new Error('cancelled');
+    if (build.why === 'memory' && !memoryNoted) { memoryNoted = true; emitDownload({ net: 'full', memory: true }); }
+    if (build.net === 'full' && !customFactory) {
+      try { build.wasm = await fullNet(build.file); } catch (err) {
+        if (gen !== this.gen) throw new Error('cancelled');
+        return this.fallBack(gen, want, err?.message || 'the download failed');
       }
-      let boots = 0;
+      if (gen !== this.gen) throw new Error('cancelled');
+    }
+    try {
+      await this.launch(gen, make, build, want);
+    } catch (err) {
+      if (gen !== this.gen || err?.message === 'cancelled') throw err;
+      if (build.net === 'full') return this.fallBack(gen, want, err?.message || 'Stockfish didn\'t start');
+      throw err;
+    }
+  }
+
+  async fallBack(gen, want, reason) {
+    const fresh = noteTrouble(reason);
+    this.dropWorker();
+    if (this.strict) throw new NetError(reason);
+    if (fresh) emitDownload({ net: 'full', failed: reason });
+    const build = await resolveBuild({ ...want, net: 'lite' }, this, gen);
+    if (gen !== this.gen) throw new Error('cancelled');
+    build.fellBack = true;
+    build.why = reason;
+    await this.launch(gen, await engineWorkerFactory(), build, want);
+  }
+
+  launch(gen, make, build, want) {
+    return new Promise((resolve, reject) => {
+      let up = false, boots = 0, cancel = null;
+      const max = build.net === 'full' ? 2 : 3;
+      const fail = (msg) => {
+        if (up) { if (gen === this.gen) this.crash(msg); return; }
+        cancel?.();
+        cancel = null;
+        reject(new Error(gen === this.gen ? msg : 'cancelled'));
+      };
       const boot = () => {
         boots++;
-        this.worker?.terminate();
+        this.dropWorker();
         this.build = build;
         const worker = make(build);
         this.worker = worker;
+        this.cost = build.cost || 0;
+        live.add(this);
+        this.lastUsed = performance.now();
+        this.heard = activeNow();
         this.listeners.clear();
         this.uciOptions = {};
         this.options = {};
         worker.onmessage = (e) => {
           if (this.worker !== worker) return;
+          this.heard = activeNow();
           const line = typeof e.data === 'string' ? e.data : String(e.data ?? '');
           for (const fn of [...this.listeners]) fn(line);
         };
-        worker.onerror = (e) => { if (this.worker === worker) failed(e.message || 'Stockfish failed to load'); };
-        this.listeners.add((line) => { if (line.startsWith('retrograde-error ')) failed(line.slice(17)); });
-        clearTimeout(slow);
-        slow = setTimeout(() => {
+        worker.onerror = (e) => { if (this.worker === worker) fail(e.message || 'Stockfish failed to load'); };
+        this.listeners.add((line) => { if (line.startsWith('retrograde-error ')) fail(line.slice(17)); });
+        cancel?.();
+        cancel = activeTimeout(() => {
           if (up || gen !== this.gen || this.worker !== worker) return;
-          if (boots < 3) boot(); else failed('Stockfish didn\'t start');
-        }, (build.net === 'full' ? 120000 : 20000) * 2 ** (boots - 1));
+          if (boots < max) boot(); else fail('Stockfish didn\'t start');
+        }, (build.net === 'full' ? 60000 : 20000) * 1.5 ** (boots - 1));
         this.waitFor((l) => l === 'uciok', () => this.send('uci'), (l) => {
           const m = /^option name (.+?) type (\w+)(?: default (\S*))?(?: min (-?\d+))?(?: max (-?\d+))?/.exec(l);
           if (m) this.uciOptions[m[1]] = { type: m[2], def: m[3], min: m[4] != null ? +m[4] : null, max: m[5] != null ? +m[5] : null };
@@ -287,19 +516,26 @@ export class Engine {
           })
           .then(() => {
             if (this.worker !== worker) return;
-            clearTimeout(slow);
+            cancel?.();
+            cancel = null;
             if (gen === this.gen) { up = true; resolve(); } else reject(new Error('cancelled'));
-          }, (err) => { clearTimeout(slow); reject(err); });
+          });
       };
       boot();
     });
-    return this.ready;
+  }
+
+  dropWorker() {
+    if (this.worker) { this.worker.terminate(); this.worker = null; }
+    live.delete(this);
+    this.cost = 0;
   }
 
   send(cmd) { this.worker?.postMessage(cmd); }
 
   waitFor(pred, kick, onLine) {
     return new Promise((resolve) => {
+      if (!this.worker) { resolve(''); return; }
       const fn = (line) => {
         onLine?.(line);
         if (pred(line)) { this.listeners.delete(fn); resolve(line); }
@@ -320,8 +556,12 @@ export class Engine {
     await this.isReady();
   }
 
-  stop() {
+  stop() { this.halt(this.seq); }
+
+  halt(upTo) {
+    this.stopBefore = Math.max(this.stopBefore, upTo);
     if (!this.busy) return;
+    if (!this.stopped) this.stopAt = activeNow();
     this.stopped = true;
     this.send('stop');
   }
@@ -330,34 +570,51 @@ export class Engine {
     this.crashes++;
     this.lastCrash = msg;
     this.crashedGen = this.gen;
-    const queue = this.queue;
-    this.terminate();
-    this.queue = queue;
+    this.kill();
   }
 
   go(fen, limits = {}, onInfo) {
     const my = ++this.seq;
-    if (!limits.keep) this.stop();
+    const epoch = this.epoch;
+    if (!limits.keep) this.halt(my - 1);
+    this.pending++;
+    this.lastUsed = performance.now();
     const gone = { best: null, lines: [], stopped: true };
     const budget = limits.infinite ? 0 : limits.nodes ? 30000 + limits.nodes / 5 : limits.movetime ? 30000 + limits.movetime * 3 : 0;
+    const quiet = limits.infinite || limits.depth ? 120000 : limits.movetime ? limits.movetime + 20000 : 15000 + (limits.nodes || 0) / 100;
     let dog = null;
     const attempt = async () => {
       for (let tries = 0; ; tries++) {
+        if (epoch !== this.epoch) return gone;
         const gen = this.gen;
         let r;
-        try { r = await run(gen); } finally { clearTimeout(dog); dog = null; }
+        try { r = await run(gen); } finally { dog?.(); dog = null; }
         if (r !== gone || this.crashedGen !== gen || tries >= 2 || !(limits.keep || my === this.seq)) return r;
       }
     };
     const run = async (gen) => {
       await this.start();
       if (gen !== this.gen) return gone;
-      if (budget) dog = setTimeout(() => { if (gen === this.gen) this.crash('Stockfish stopped answering'); }, budget);
+      const armed = activeNow();
+      const iv = setInterval(() => {
+        if (gen !== this.gen) { clearInterval(iv); return; }
+        const now = activeNow();
+        const late = budget && now - armed > budget;
+        const silent = now - Math.max(this.heard, armed) > quiet;
+        const deaf = this.busy && this.stopped && now - Math.max(this.stopAt || 0, armed) > 8000;
+        if (late || silent || deaf) {
+          clearInterval(iv);
+          this.crash('Stockfish stopped answering');
+        }
+      }, 2000);
+      dog = () => clearInterval(iv);
       if (my !== this.seq && !limits.keep) return { best: null, lines: [], skipped: true };
       if (limits.options) await this.setOptions(limits.options);
+      if (gen !== this.gen) return gone;
       await this.setOptions({ MultiPV: limits.multipv || 1 });
       if (gen !== this.gen) return gone;
       if (my !== this.seq && !limits.keep) return { best: null, lines: [], skipped: true };
+      if (!limits.keep && my <= this.stopBefore) return { best: null, lines: [], stopped: true };
       const whiteToMove = limits.relative ? true : (fen.split(' ')[1] || 'w') === 'w';
       const lines = [], exact = new Map();
       this.busy = true;
@@ -386,6 +643,7 @@ export class Engine {
         onInfo?.(info, lines);
       });
       this.busy = false;
+      this.lastUsed = performance.now();
       if (gen !== this.gen) return gone;
       const best = done.split(' ')[1];
       const seen = new Set();
@@ -398,7 +656,7 @@ export class Engine {
       });
       return { best: best && best !== '(none)' ? best : null, lines: out, stopped: this.stopped };
     };
-    const p = this.queue.then(attempt, attempt);
+    const p = this.queue.then(attempt, attempt).finally(() => { this.pending--; this.lastUsed = performance.now(); });
     this.queue = p.catch(() => {});
     return p;
   }
@@ -411,17 +669,22 @@ export class Engine {
     return { stm, cp: l.cp ?? null, mate: l.mate ?? null, best: r.best };
   }
 
-  terminate() {
+  kill() {
     this.gen++;
-    this.worker?.terminate();
-    this.worker = null;
+    this.dropWorker();
     this.ready = null;
+    this.booting = false;
     this.failStart?.(new Error('cancelled'));
     this.failStart = null;
     for (const fn of [...this.listeners]) { fn('readyok'); fn('bestmove (none)'); }
     this.listeners.clear();
     this.options = {};
     this.busy = false;
+  }
+
+  terminate() {
+    this.epoch++;
+    this.kill();
     this.queue = Promise.resolve();
   }
 }

@@ -238,12 +238,12 @@ export function createLessons(ctx) {
 
   async function onMove(u) {
     const c = L.cur;
-    if (!c || c.state !== 'user' || L.busy) return;
+    if (!c || c.state !== 'user' || c.busy) return;
     const l = c.l;
     const before = c.fen;
     const r = ctx.apply(before, u);
     if (!r.ok) return;
-    L.busy = true;
+    c.busy = true;
     c.prev = { fen: before, last: c.last };
     c.fen = r.fen;
     c.last = [u.slice(0, 2), u.slice(2, 4)];
@@ -293,7 +293,7 @@ export function createLessons(ctx) {
       c.state = 'user';
       setMsg('Something went wrong: ' + esc(err?.message || err), 'bad');
     } finally {
-      L.busy = false;
+      c.busy = false;
     }
   }
 
@@ -341,7 +341,7 @@ export function createLessons(ctx) {
 
   function takeBack() {
     const c = L.cur;
-    if (!c || L.busy || c.history.length < 2) return;
+    if (!c || c.busy || c.history.length < 2) return;
     const userTurn = c.l.side;
     do { c.history.pop(); } while (c.history.length > 1 && sideToMove(c.history[c.history.length - 1].fen) !== userTurn);
     const h = c.history[c.history.length - 1];
@@ -355,7 +355,7 @@ export function createLessons(ctx) {
 
   async function hintMove() {
     const c = L.cur;
-    if (!c || c.state !== 'user' || L.busy) return;
+    if (!c || c.state !== 'user' || c.busy) return;
     const tb = await tablebase(c.fen);
     if (L.cur !== c || !tb?.moves?.length) return;
     const m = tb.moves[0];

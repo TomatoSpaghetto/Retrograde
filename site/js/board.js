@@ -148,7 +148,7 @@ export class Board {
     this.setMap(map, { animate });
     this.lastMove = lastMove;
     this.check = check;
-    if (!same) this.selected = null;
+    if (!same) { this.selected = null; this.hidePromo(); }
     this.paintSquares();
   }
 
@@ -171,8 +171,9 @@ export class Board {
         if (d < bestD) { bestD = d; best = i; }
       });
       if (best >= 0 && animate) {
-        const [, el] = spare.splice(best, 1)[0];
-        this.place(el, sq, true);
+        const [from, el] = spare.splice(best, 1)[0];
+        const drop = this.dropped;
+        this.place(el, sq, !(drop && drop.from === from && drop.to === sq && performance.now() - drop.at < 1500));
         next.set(sq, el);
       } else {
         const el = this.makePiece(p);
@@ -189,6 +190,7 @@ export class Board {
   setLegal(movable) {
     this.movable = movable;
     if (this.selected && !this.canPick(this.selected)) this.selected = null;
+    if (!movable) this.hidePromo();
     this.paintSquares();
   }
 
@@ -279,7 +281,8 @@ export class Board {
     if (e.button === 1) return;
     const sq = this.sqFromEvent(e);
     if (!sq) return;
-    if (!this.promo.hidden) { if (!this.promo.contains(e.target)) this.hidePromo(); return; }
+    if (!this.promo.hidden) { if (!e.target.closest?.('.promo-pick')) this.hidePromo(); return; }
+    if (this.dragging && e.pointerType !== 'mouse') return;
     if (this.mode === 'edit') return this.editDown(e, sq);
     if (this.mode !== 'play' || !this.movable) { this.onSquareClick?.(sq); return; }
     e.preventDefault();
@@ -300,7 +303,11 @@ export class Board {
     if (!list.length) return false;
     this.selected = null;
     if (list.length > 1 || list[0].p) {
-      this.showPromo(to, list, (m) => this.movable.onMove(m.u));
+      const at = [...this.map].map(([k, v]) => k + v).sort().join();
+      this.showPromo(to, list, (m) => {
+        const still = [...this.map].map(([k, v]) => k + v).sort().join() === at;
+        if (this.mode === 'play' && still && this.movable?.dests.get(from)?.some((x) => x.u === m.u)) this.movable.onMove(m.u);
+      });
     } else {
       this.movable.onMove(list[0].u);
     }
@@ -309,6 +316,7 @@ export class Board {
   }
 
   showPromo(to, list, cb) {
+    this.hidePromo();
     const white = to[1] === '8';
     const [x, y] = this.xy(to);
     const down = y === 0;
@@ -323,21 +331,35 @@ export class Board {
       b.style.top = `${(down ? y + i : y - i) * 12.5}%`;
       b.style.backgroundImage = `url("${PIECES[white ? role.toUpperCase() : role]}")`;
       b.setAttribute('aria-label', 'Promote to ' + { q: 'queen', n: 'knight', r: 'rook', b: 'bishop' }[role]);
-      b.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); this.hidePromo(); cb(m); });
+      const pick = (ev) => { ev.stopPropagation(); this.hidePromo(); cb(m); };
+      b.addEventListener('pointerdown', pick);
+      b.addEventListener('click', (ev) => { if (ev.detail === 0) pick(ev); });
+      b.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); this.hidePromo(); } });
       this.promo.appendChild(b);
     });
     this.promo.hidden = false;
+    this.promo.querySelector('button')?.focus({ preventScroll: true });
+    this.promoAway = (ev) => { if (!this.root.contains(ev.target)) this.hidePromo(); };
+    document.addEventListener('pointerdown', this.promoAway, true);
   }
-  hidePromo() { this.promo.hidden = true; this.promo.innerHTML = ''; }
+  hidePromo() {
+    if (this.promoAway) { document.removeEventListener('pointerdown', this.promoAway, true); this.promoAway = null; }
+    if (this.promo.hidden && !this.promo.firstChild) return;
+    this.promo.hidden = true;
+    this.promo.innerHTML = '';
+  }
 
   startDrag(e, sq, done, piece = null) {
     const rect = this.root.getBoundingClientRect();
     const size = rect.width / 8;
     const el = sq ? this.els.get(sq) : null;
     let ghost = null;
-    const sx = e.clientX, sy = e.clientY;
+    const sx = e.clientX, sy = e.clientY, id = e.pointerId;
     let moved = false;
+    this.dragging = true;
+    const mine = (ev) => ev.pointerId == null || id == null || ev.pointerId === id;
     const move = (ev) => {
+      if (!mine(ev)) return;
       if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4) return;
       if (!moved) {
         moved = true;
@@ -351,20 +373,32 @@ export class Board {
       const over = this.sqFromEvent(ev);
       for (const [s, sqEl] of this.sqEls) sqEl.classList.toggle('hover', s === over);
     };
-    const up = (ev) => {
+    const finish = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', up);
+      window.removeEventListener('pointercancel', cancel);
       for (const sqEl of this.sqEls.values()) sqEl.classList.remove('hover');
       if (ghost) ghost.remove();
       if (el) el.classList.remove('lifted');
+      this.dragging = false;
+    };
+    const up = (ev) => {
+      if (!mine(ev)) return;
+      finish();
       const r = this.root.getBoundingClientRect();
       const inside = ev.clientX >= r.left && ev.clientX < r.right && ev.clientY >= r.top && ev.clientY < r.bottom;
-      done(inside ? this.sqFromEvent(ev) : null, moved || !!piece);
+      const target = inside ? this.sqFromEvent(ev) : null;
+      if (moved && sq && target && target !== sq) this.dropped = { from: sq, to: target, at: performance.now() };
+      done(target, moved || !!piece);
+    };
+    const cancel = (ev) => {
+      if (!mine(ev)) return;
+      finish();
+      this.paintSquares();
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
-    window.addEventListener('pointercancel', up);
+    window.addEventListener('pointercancel', cancel);
     if (piece) move({ clientX: sx + 10, clientY: sy + 10 }), move(e);
   }
 

@@ -8,6 +8,7 @@ export class EvalCache {
     this.maxEntries = maxEntries;
     this.done = new Map();
     this.pending = new Map();
+    this.gen = 0;
   }
 
   peek(fen) { return this.done.get(evalKey(fen)); }
@@ -24,17 +25,19 @@ export class EvalCache {
         throw err;
       });
     }
+    const gen = this.gen;
     p = engine.evaluateRelative(fen, this.nodes).then((ev) => {
-      this.pending.delete(k);
+      if (this.pending.get(k) === p) this.pending.delete(k);
       if (ev.cp == null && ev.mate == null) throw new Error('Stockfish returned no score');
+      if (gen !== this.gen) return ev;
       if (this.done.size >= this.maxEntries) this.done.delete(this.done.keys().next().value);
       this.done.set(k, ev);
       return ev;
-    }, (err) => { this.pending.delete(k); throw err; });
+    }, (err) => { if (this.pending.get(k) === p) this.pending.delete(k); throw err; });
     p.engine = engine;
     this.pending.set(k, p);
     return p;
   }
 
-  clear() { this.done.clear(); this.pending.clear(); }
+  clear() { this.gen++; this.done.clear(); this.pending.clear(); }
 }

@@ -37,7 +37,12 @@ export function createCoach(ctx) {
       let p;
       if (inf.outcome) p = Promise.resolve([{ score: inf.outcome.kind === 'checkmate' ? { mate: -1 } : { cp: 0 }, pv: [] }]);
       else p = linesOf(fen, { nodes: ctx.nodes(), multipv: Math.min(3, inf.legal.length) }).catch(() => null);
-      C.lines.set(k, p.then((v) => { C.linesDone.set(k, v); return v; }));
+      const held = p.then((v) => {
+        if (v?.length) C.linesDone.set(k, v);
+        else if (C.lines.get(k) === held) C.lines.delete(k);
+        return v;
+      });
+      C.lines.set(k, held);
       if (C.lines.size > 400) { const old = C.lines.keys().next().value; C.lines.delete(old); C.linesDone.delete(old); }
     }
     return C.lines.get(k);
@@ -46,7 +51,11 @@ export function createCoach(ctx) {
   function threatAt(fen) {
     const k = keyOf(fen);
     if (!C.threats.has(k)) {
-      C.threats.set(k, threatOf(fen, { info, replay }).catch(() => null).then((v) => { C.threatsDone.set(k, v); return v; }));
+      const held = threatOf(fen, { info, replay }).then((v) => { C.threatsDone.set(k, v); return v; }, () => {
+        if (C.threats.get(k) === held) C.threats.delete(k);
+        return null;
+      });
+      C.threats.set(k, held);
       if (C.threats.size > 400) { const old = C.threats.keys().next().value; C.threats.delete(old); C.threatsDone.delete(old); }
     }
     return C.threats.get(k);
@@ -60,15 +69,16 @@ export function createCoach(ctx) {
     const r = ctx.apply(fen, u);
     if (!r.ok) throw new Error('illegal');
     const after = await linesAt(r.fen);
+    if (!after?.length) throw new Error('no lines');
     const mover = sideOf(fen), them = other(mover);
     const best = before[0], second = before[1] || null;
-    const afterScore = after?.length ? flip(after[0].score) : { cp: 0 };
+    const afterScore = flip(after[0].score);
     const epBefore = ep(best.score), epAfter = ep(afterScore);
     const isBook = !!book?.moves(fen).find((x) => x.u === u && x.n >= 2) || !!(names && openingAt(names, r.fen));
     const recapture = !!prev?.captured && prev.u.slice(2, 4) === u.slice(2, 4);
     const sac = sacrifice(fen, u, r.fen, info(r.fen).legal.map((m) => m.u));
     const inputs = {
-      u, best: best.pv[0] || u, epBefore, epAfter, epSecond: second ? ep(second.score) : null, legal: info(fen).legal.length, book: isBook,
+      u, best: best.pv[0] || u, mates: /#$/.test(r.san || ''), epBefore, epAfter, epSecond: second ? ep(second.score) : null, legal: info(fen).legal.length, book: isBook,
       recapture, prevLoss, sac, oppBest: after?.[0] ? ep(after[0].score) : null, oppSecond: after?.[1] ? ep(after[1].score) : null,
       threat: /\+$/.test(r.san) || targetsOf(mapOf(r.fen), u.slice(2, 4)).length > 0,
       freeGain: /x/.test(r.san) ? see(mapOf(fen), u.slice(2, 4), mover) : 0, inCheck: !!info(fen).check,

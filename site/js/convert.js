@@ -74,7 +74,7 @@ export function createConvert(ctx) {
     if (!c) { C.box.innerHTML = head + list(); return; }
     const ev = c.score ? evalText(c.score, c.card.side) : '';
     const acts = [];
-    if (c.state === 'user' && c.history.length > 1) acts.push(['undo', 'Take back']);
+    if ((c.state === 'user' || c.state === 'failed') && c.history.length > 1) acts.push(['undo', 'Take back']);
     acts.push(['restart', 'Start again']);
     if (c.state === 'done' || c.state === 'failed') acts.push(['next', 'Next position']);
     C.box.innerHTML = `${head}
@@ -123,8 +123,9 @@ export function createConvert(ctx) {
       c.history.push({ fen: rr.fen, last: [res.best.slice(0, 2), res.best.slice(2, 4)] });
       if (finished(rr.fen)) return;
       c.state = 'user';
-      c.msg = `${rr.san}. Your move.`;
-      c.cls = '';
+      c.msg = `${rr.san}. Your move.${c.warn ? ' ' + c.warn : ''}`;
+      c.cls = c.warn ? 'warn' : '';
+      c.warn = null;
     } catch (err) {
       if (gen !== C.gen) return;
       c.state = 'user';
@@ -216,9 +217,12 @@ export function createConvert(ctx) {
     else if (act === 'undo') undo();
     else if (act === 'next') {
       const cards = convertCards();
-      const k = C.cur?.card.kind;
-      const nextCard = cards.filter((x) => x.kind === k && !x.done && x.id !== C.cur?.card.id).pop() || cards.filter((x) => !x.done && x.id !== C.cur?.card.id).pop();
-      if (nextCard) start(nextCard); else { C.cur = null; render(); ctx.render(); }
+      const id = C.cur?.card.id, k = C.cur?.card.kind;
+      const order = cards.filter((x) => x.kind === k).reverse();
+      const i = order.findIndex((x) => x.id === id);
+      const after = i < 0 ? order : [...order.slice(i + 1), ...order.slice(0, i)];
+      const nextCard = after.find((x) => !x.done) || cards.filter((x) => x.kind !== k && !x.done).pop();
+      if (nextCard) start(nextCard); else { C.gen++; C.cur = null; render(); ctx.render(); }
     } else return false;
     return true;
   }

@@ -3,19 +3,38 @@ import { EvalCache } from './evals.js';
 import { winPercent, moveAccuracy, moveCost, negateScore, toWhite } from './accuracy.js';
 import { summarize } from './grader.js';
 
+const TRAP = /unreachable|RuntimeError|out of bounds|recursive use|already borrowed|memory|wasm/i;
+
 export class Oracle {
   constructor() {
-    this.worker = new Worker(new URL('./solver-worker.js', import.meta.url), { type: 'module' });
+    this.worker = null;
     this.seq = 0;
     this.wait = new Map();
-    this.worker.onmessage = (e) => {
+    this.closed = false;
+  }
+  spawn() {
+    const w = new Worker(new URL('./solver-worker.js', import.meta.url), { type: 'module' });
+    w.onmessage = (e) => {
       if (e.data.type !== 'done') return;
-      this.wait.get(e.data.id)?.(e.data.result);
+      const r = e.data.result;
+      this.wait.get(e.data.id)?.(r);
       this.wait.delete(e.data.id);
+      if (r && r.ok === false && TRAP.test(String(r.error || ''))) this.reset(w, 'The solver stopped and was restarted.');
     };
-    this.worker.onerror = () => { for (const r of this.wait.values()) r({ ok: false, error: 'oracle crashed' }); this.wait.clear(); };
+    w.onerror = (e) => { e.preventDefault?.(); this.reset(w, 'The solver crashed.'); };
+    w.onmessageerror = () => this.reset(w, 'The solver sent an unreadable answer.');
+    return w;
+  }
+  reset(w, error) {
+    if (this.worker !== w) return;
+    w.terminate();
+    this.worker = null;
+    for (const r of this.wait.values()) r({ ok: false, error });
+    this.wait.clear();
   }
   ask(type, payload) {
+    if (this.closed) return Promise.resolve({ ok: false, stopped: true });
+    if (!this.worker) this.worker = this.spawn();
     const id = ++this.seq;
     return new Promise((resolve) => { this.wait.set(id, resolve); this.worker.postMessage({ id, type, ...payload }); });
   }
@@ -26,7 +45,13 @@ export class Oracle {
   graph(fen, target, minPlies, maxPlies, opts, maxPositions, nodeLimit, ms) { return this.ask('graph', { fen, target, minPlies, maxPlies, opts, maxPositions, nodeLimit, ms }); }
   unmoves(fen) { return this.ask('unmoves', { fen }); }
   check(start, target, opts) { return this.ask('check', { start, target, opts }); }
-  terminate() { this.worker.terminate(); for (const r of this.wait.values()) r({ ok: false, stopped: true }); this.wait.clear(); }
+  terminate() {
+    this.closed = true;
+    this.worker?.terminate();
+    this.worker = null;
+    for (const r of this.wait.values()) r({ ok: false, stopped: true });
+    this.wait.clear();
+  }
 }
 
 const now = () => performance.now();
@@ -142,7 +167,6 @@ export class GuidedSearch {
     this.cancelled = true;
     for (const e of this.engines) e.stop();
     if (!this.oracleGiven) this.oracle?.terminate();
-    this.oracle = null;
   }
 
   check() { if (this.cancelled) throw new Stopped(); }
@@ -179,6 +203,7 @@ export class GuidedSearch {
 
   async run({ start, target, opts = {}, deadline, minPlies = 0, knownPlies = null, lengthHint = null, seeds = [], guides = [], after, onGame, onProgress }) {
     this.cancelled = false;
+    this.deadline = deadline;
     this.after = after;
     this.start = start;
     this.target = target;
@@ -285,17 +310,19 @@ export class GuidedSearch {
     let best = null;
     for (const g of this.games) if (!best || g.moves.length < best.length) best = g.moves;
     const cap = Math.min(200, Math.max(this.minPlies + 40, this.minPlies * 2));
+    const left = () => this.deadline - now();
     if (!best) {
       for (const [w, mw, ms] of [[300, 1200, 1500], [2000, 8000, 5000]]) {
-        const r = await this.oracle.complete(this.start, this.target, cap, this.opts, w, mw, ms);
+        if (left() < 400) break;
+        const r = await this.oracle.complete(this.start, this.target, cap, this.opts, w, mw, Math.min(ms, Math.round(left() * 0.3)));
         this.check();
         if (r.ok && r.feasibility.verdict === 'yes') { best = r.feasibility.line; break; }
         if (r.ok && r.feasibility.verdict === 'no') break;
       }
     }
     if (best && !(knownPlies != null && knownPlies < best.length - 2)) {
-      for (let t = 0; t < 2 && best.length > this.minPlies; t++) {
-        const r = await this.oracle.complete(this.start, this.target, best.length - 1, this.opts, 1000, 4000, 1500);
+      for (let t = 0; t < 2 && best.length > this.minPlies && left() > 400; t++) {
+        const r = await this.oracle.complete(this.start, this.target, best.length - 1, this.opts, 1000, 4000, Math.min(1500, Math.round(left() * 0.2)));
         this.check();
         if (r.ok && r.feasibility.verdict === 'yes' && r.feasibility.line.length < best.length) best = r.feasibility.line;
         else break;
@@ -477,10 +504,12 @@ export class GuidedSearch {
     const ends = [];
     const hits = [];
     const seen = new Set();
-    for (let ply = 0; ply < lmax && level.length; ply++) {
+    const late = () => now() > this.deadline;
+    for (let ply = 0; ply < lmax && level.length && !late(); ply++) {
       this.check();
       const next = [];
       for (const line of level) {
+        if (late()) break;
         const book = this.book.moves(line.fen);
         let grew = false;
         if (book.length) {
@@ -522,18 +551,20 @@ export class GuidedSearch {
     }
     const todo = [...new Set(picked.flatMap((l) => l.fens.slice(1)))];
     let qi = 0;
-    await Promise.all(this.engines.map(async (engine) => { while (qi < todo.length) await this.evalFen(todo[qi++], engine); }));
+    await Promise.all(this.engines.map(async (engine) => { while (qi < todo.length && !late()) await this.evalFen(todo[qi++], engine); }));
     const out = [];
     for (const l of picked) {
       let cost = 0;
       let ev = startEv;
+      let whole = true;
       for (let i = 1; i < l.fens.length; i++) {
-        const e = this.cache.peek(l.fens[i]) || await this.evalFen(l.fens[i], this.engines[0]);
+        const e = this.cache.peek(l.fens[i]) || (late() ? null : await this.evalFen(l.fens[i], this.engines[0]));
+        if (!e) { whole = false; break; }
         this.addEdge(l.fens[i - 1], l.moves[i - 1], l.fens[i]);
         cost += edgeCost(ev, e);
         ev = e;
       }
-      out.push({ moves: l.moves, fens: l.fens, cost, ev, ww: l.ww, bw: l.bw, lb: l.lb ?? 0 });
+      if (whole) out.push({ moves: l.moves, fens: l.fens, cost, ev, ww: l.ww, bw: l.bw, lb: l.lb ?? 0 });
     }
     this.stats.bookLines = out.map((l) => l.moves.length);
     return out;

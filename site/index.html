@@ -80,9 +80,9 @@
       <div class="pane">
         <header class="pane-head"><h2>Set up a position</h2></header>
         <div class="seg" role="tablist" id="setupSeg" aria-label="How to enter the position">
-          <button data-sub="shot" aria-selected="true">Screenshot</button>
-          <button data-sub="moves" aria-selected="false">Moves, FEN</button>
-          <button data-sub="edit" aria-selected="false">Edit board</button>
+          <button role="tab" data-sub="shot" aria-selected="true">Screenshot</button>
+          <button role="tab" data-sub="moves" aria-selected="false">Moves, FEN</button>
+          <button role="tab" data-sub="edit" aria-selected="false">Edit board</button>
         </div>
 
         <div class="next">
@@ -148,7 +148,7 @@
           <p class="field-note">Tap a piece, then squares. Or drag pieces on and off the board; right-click removes one.</p>
           <div class="setup-grid">
             <fieldset><legend>Side to move</legend>
-              <div class="seg" id="stmSeg"><button data-stm="w" aria-selected="true">White</button><button data-stm="b" aria-selected="false">Black</button></div>
+              <div class="seg" id="stmSeg"><button data-stm="w" aria-pressed="true">White</button><button data-stm="b" aria-pressed="false">Black</button></div>
             </fieldset>
             <label class="field" for="epSel">En passant on
               <select id="epSel"><option value="-">None</option></select>
@@ -200,14 +200,14 @@
           <summary><span class="fold-what" id="playSummary">Game settings</span><span class="fold-chg" data-label="Change"></span></summary>
           <div class="fold-body">
             <div class="seg" id="oppSeg" aria-label="Opponent">
-              <button data-opp="engine" aria-selected="true">Stockfish</button>
-              <button data-opp="maia" aria-selected="false">Human-like</button>
-              <button data-opp="none" aria-selected="false">Both sides</button>
+              <button data-opp="engine" aria-pressed="true">Stockfish</button>
+              <button data-opp="maia" aria-pressed="false">Human-like</button>
+              <button data-opp="none" aria-pressed="false">Both sides</button>
             </div>
             <div id="engineOpts" class="pane-sub">
               <div class="seg" id="colorSeg" aria-label="Your colour">
-                <button data-color="w" aria-selected="true">I'm White</button>
-                <button data-color="b" aria-selected="false">I'm Black</button>
+                <button data-color="w" aria-pressed="true">I'm White</button>
+                <button data-color="b" aria-pressed="false">I'm Black</button>
               </div>
               <div id="maiaOpts" hidden class="pane-sub">
                 <label class="field" for="maiaElo">Plays like a lichess player rated
@@ -250,9 +250,9 @@
           <summary><span class="fold-what" id="reviewSummary">Pick a game and a depth</span><span class="fold-chg" data-label="Change"></span></summary>
           <div class="fold-body">
             <div class="seg" id="reviewSrc" aria-label="Which game">
-              <button data-src="loaded" aria-selected="true">From Set up</button>
-              <button data-src="play" aria-selected="false">From Play</button>
-              <button data-src="paste" aria-selected="false">Paste moves</button>
+              <button data-src="loaded" aria-pressed="true">From Set up</button>
+              <button data-src="play" aria-pressed="false">From Play</button>
+              <button data-src="paste" aria-pressed="false">Paste moves</button>
             </div>
             <div id="reviewPaste" class="rv-paste" hidden>
               <label class="field" for="reviewPasteText">Paste the moves
@@ -265,9 +265,9 @@
             <p class="field-note" id="reviewWhat"></p>
             <fieldset><legend>Depth</legend>
               <div class="seg" id="reviewDepth">
-                <button data-depth="quick" aria-selected="false">Quick</button>
-                <button data-depth="standard" aria-selected="true">Standard</button>
-                <button data-depth="deep" aria-selected="false">Deep</button>
+                <button data-depth="quick" aria-pressed="false">Quick</button>
+                <button data-depth="standard" aria-pressed="true">Standard</button>
+                <button data-depth="deep" aria-pressed="false">Deep</button>
               </div>
             </fieldset>
           </div>
@@ -281,12 +281,12 @@
       <div class="pane">
         <header class="pane-head"><h2>Puzzles</h2></header>
         <div class="seg" id="pzMode" aria-label="Kind of puzzles">
-          <button data-mode="rated" aria-selected="true">Rated</button>
-          <button data-mode="theme" aria-selected="false">Themes</button>
-          <button data-mode="mistakes" aria-selected="false">My mistakes</button>
-          <button data-mode="rush" aria-selected="false">Rush</button>
-          <button data-mode="streak" aria-selected="false">Streak</button>
-          <button data-mode="wood" aria-selected="false">Cycles</button>
+          <button data-mode="rated" aria-pressed="true">Rated</button>
+          <button data-mode="theme" aria-pressed="false">Themes</button>
+          <button data-mode="mistakes" aria-pressed="false">My mistakes</button>
+          <button data-mode="rush" aria-pressed="false">Rush</button>
+          <button data-mode="streak" aria-pressed="false">Streak</button>
+          <button data-mode="wood" aria-pressed="false">Cycles</button>
         </div>
         <div id="pzIntro" style="display:grid;gap:12px"></div>
         <div id="pzBox" hidden style="display:grid;gap:12px">
@@ -385,9 +385,9 @@
         <header class="pane-head"><h2>How did we get here?</h2><p class="lede">Finds games that reach this position: the shortest possible, well-played ones Stockfish steers there, and real master games.</p></header>
         <div class="target" id="traceTarget"></div>
         <div class="seg" id="traceMode" aria-label="Kind of games">
-          <button data-mode="both" aria-selected="true">Shortest + realistic</button>
-          <button data-mode="shortest" aria-selected="false">Shortest</button>
-          <button data-mode="realistic" aria-selected="false">Realistic</button>
+          <button data-mode="both" aria-pressed="true">Shortest + realistic</button>
+          <button data-mode="shortest" aria-pressed="false">Shortest</button>
+          <button data-mode="realistic" aria-pressed="false">Realistic</button>
         </div>
         <label class="field" for="traceTime">Search time
           <input id="traceTime" type="text" value="1 min" placeholder="e.g. 45s, 2 min, 1h 30m" autocomplete="off" spellcheck="false" aria-describedby="traceTimeNote">
@@ -410,23 +410,23 @@
         </div>
         <div class="row"><button id="swapAB">Swap A and B</button></div>
         <div class="seg" id="sideSeg" aria-label="Your side">
-          <button data-side="w" aria-selected="true">I'm White</button>
-          <button data-side="b" aria-selected="false">I'm Black</button>
+          <button data-side="w" aria-pressed="true">I'm White</button>
+          <button data-side="b" aria-pressed="false">I'm Black</button>
         </div>
         <details class="fold" id="pathMore">
           <summary><span class="fold-what">How closely B must match, and which paths</span><span class="fold-chg" data-label="Options"></span></summary>
           <div class="fold-body">
             <fieldset><legend>How closely B must match</legend>
               <div class="seg" id="matchSeg">
-                <button data-match="exact" aria-selected="true">Exactly</button>
-                <button data-match="loose" aria-selected="false">Kings, pawns and material</button>
+                <button data-match="exact" aria-pressed="true">Exactly</button>
+                <button data-match="loose" aria-pressed="false">Kings, pawns and material</button>
               </div>
             </fieldset>
             <div class="chips"><label class="chip"><input type="checkbox" id="ignoreStm"><span>Either side may be to move in B</span></label></div>
             <div class="seg" id="pathMode" aria-label="Kind of paths">
-              <button data-mode="both" aria-selected="true">Shortest + realistic</button>
-              <button data-mode="shortest" aria-selected="false">Shortest</button>
-              <button data-mode="realistic" aria-selected="false">Realistic</button>
+              <button data-mode="both" aria-pressed="true">Shortest + realistic</button>
+              <button data-mode="shortest" aria-pressed="false">Shortest</button>
+              <button data-mode="realistic" aria-pressed="false">Realistic</button>
             </div>
           </div>
         </details>
@@ -457,8 +457,8 @@
     <section class="dlg-sec">
       <h3>Stockfish 19 for analysis and play</h3>
       <div class="seg" id="netSeg" aria-label="Network">
-        <button data-net="lite" aria-selected="true">Lite · 1.8 MB</button>
-        <button data-net="full" aria-selected="false">Full NNUE · 95 MB</button>
+        <button data-net="lite" aria-pressed="true">Lite · 1.8 MB</button>
+        <button data-net="full" aria-pressed="false">Full NNUE · 95 MB</button>
       </div>
       <p class="field-note" id="netNote"></p>
       <label class="field" for="threads"><span>Threads: <output id="threadsOut">1</output></span>
@@ -493,10 +493,10 @@
     <section class="dlg-sec">
       <h3>Grading and searching for games</h3>
       <div class="seg" id="gradeSeg" aria-label="Grading strength">
-        <button data-grade="fast" aria-selected="false">Fast</button>
-        <button data-grade="standard" aria-selected="true">Standard</button>
-        <button data-grade="strong" aria-selected="false">Strong</button>
-        <button data-grade="deep" aria-selected="false">Deep</button>
+        <button data-grade="fast" aria-pressed="false">Fast</button>
+        <button data-grade="standard" aria-pressed="true">Standard</button>
+        <button data-grade="strong" aria-pressed="false">Strong</button>
+        <button data-grade="deep" aria-pressed="false">Deep</button>
       </div>
       <p class="field-note" id="gradeNote"></p>
       <div class="dlg-grid">

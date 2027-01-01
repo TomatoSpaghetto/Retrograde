@@ -9,17 +9,20 @@ export class Grader {
     this.engine = new Engine('grader', profile);
     this.cache = cache;
     this.generation = 0;
+    this.gens = new Map();
     this.chain = Promise.resolve();
   }
 
   cancelAll() { this.generation++; this.engine.stop(); }
 
-  grade(positions, onStep) {
-    const gen = this.generation;
+  cancel(owner) { this.gens.set(owner, (this.gens.get(owner) || 0) + 1); }
+
+  grade(positions, onStep, owner = '') {
+    const gen = this.generation, mine = this.gens.get(owner) || 0;
     const run = async () => {
       const evals = [];
       for (let i = 0; i < positions.length; i++) {
-        if (gen !== this.generation) throw new Error('cancelled');
+        if (gen !== this.generation || mine !== (this.gens.get(owner) || 0)) throw new Error('cancelled');
         evals.push(await this.cache.get(this.engine, positions[i]));
         onStep?.(i + 1, positions.length);
       }

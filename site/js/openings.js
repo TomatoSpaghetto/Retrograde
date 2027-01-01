@@ -11,6 +11,12 @@ const pct = (x) => `${Math.round(x * 100)}%`;
 
 export function createOpenings(ctx) {
   const { esc, board, info } = ctx;
+  const fixUci = (fen, u) => {
+    if (!/^(e1[ah]1|e8[ah]8)$/.test(u || '')) return u;
+    const alt = u.slice(0, 2) + (u[2] === 'h' ? 'g' : 'c') + u[3];
+    const legal = info(fen).legal || [];
+    return legal.some((m) => m.u === u) ? u : legal.some((m) => m.u === alt) ? alt : u;
+  };
   const O = {
     box: null, user: ctx.myNames()[0] || '', color: ctx.store.get('openColor', 'w'), mode: ctx.store.get('openMode', 'mine'),
     games: null, tree: null, loading: null, error: null, drill: null, masters: new Map(), band: new Map(), gen: 0,
@@ -71,14 +77,21 @@ export function createOpenings(ctx) {
   async function mastersAt(fen) {
     const k = key(fen);
     if (O.masters.has(k)) return O.masters.get(k);
-    const r = await fetch(`${MASTERS}?fen=${encodeURIComponent(fen)}&moves=12&topGames=0`, { headers: { Accept: 'application/json' } });
-    if (!r.ok) throw new Error(r.status === 429 ? 'lichess asked to slow down. Try again in a minute.' : `The masters database answered ${r.status}.`);
-    const j = await r.json();
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 12000);
+    let j;
+    try {
+      const r = await fetch(`${MASTERS}?fen=${encodeURIComponent(fen)}&moves=12&topGames=0`, { headers: { Accept: 'application/json' }, signal: ctl.signal });
+      if (!r.ok) throw new Error(r.status === 429 ? 'lichess asked to slow down. Try again in a minute.' : `The masters database answered ${r.status}.`);
+      j = await r.json();
+    } catch (err) {
+      throw err?.name === 'AbortError' ? new Error('The masters database didn\'t answer in time. Try again.') : err;
+    } finally { clearTimeout(timer); }
     const total = (j.white || 0) + (j.draws || 0) + (j.black || 0);
     const white = fen.split(' ')[1] === 'w';
     const moves = (j.moves || []).map((m) => {
       const n = m.white + m.draws + m.black;
-      return { u: m.uci, s: m.san, n, share: total ? n / total : 0, score: n ? ((white ? m.white : m.black) + m.draws / 2) / n : null };
+      return { u: fixUci(fen, m.uci), s: m.san, n, share: total ? n / total : 0, score: n ? ((white ? m.white : m.black) + m.draws / 2) / n : null };
     });
     const out = { total, moves };
     O.masters.set(k, out);
@@ -94,7 +107,7 @@ export function createOpenings(ctx) {
     const j = await lichessExplorer(fen, { ratings: [g], speeds: ['blitz', 'rapid', 'classical'], topGames: 0, moves: 12 });
     const total = (j.white || 0) + (j.draws || 0) + (j.black || 0);
     const white = fen.split(' ')[1] === 'w';
-    const moves = (j.moves || []).map((m) => { const n = m.white + m.draws + m.black; return { u: m.uci, s: m.san, n, share: total ? n / total : 0, score: n ? ((white ? m.white : m.black) + m.draws / 2) / n : null }; });
+    const moves = (j.moves || []).map((m) => { const n = m.white + m.draws + m.black; return { u: fixUci(fen, m.uci), s: m.san, n, share: total ? n / total : 0, score: n ? ((white ? m.white : m.black) + m.draws / 2) / n : null }; });
     const out = { total, moves, group: g };
     O.band.set(k, out);
     return out;
@@ -227,7 +240,7 @@ export function createOpenings(ctx) {
     const hit = d.expect.find((m) => m.u === u);
     const main = d.expect[0];
     if (hit) {
-      if (d.tried === 0) { d.right++; st.right++; } else { st.wrong++; }
+      if (d.tried === 0) { d.right++; st.right++; }
       d.msg = O.mode === 'mine' ? `✓ ${hit.s}: your move here (${hit.n} games, ${pct(hit.score)}).` : `✓ ${hit.s}: ${pct(hit.share)} of ${O.mode === 'band' ? 'players at your rating' : 'masters'} play it${hit.score != null ? `, scoring ${pct(hit.score)}` : ''}.`;
       d.cls = 'good';
       ctx.store.set(STATS_KEY, O.stats);
@@ -240,8 +253,7 @@ export function createOpenings(ctx) {
       return;
     }
     d.tried++;
-    if (d.tried === 1) { d.wrong++; }
-    st.wrong++;
+    if (d.tried === 1) { d.wrong++; st.wrong++; }
     ctx.store.set(STATS_KEY, O.stats);
     const san = ctx.apply(d.fen, u).san;
     d.msg = O.mode === 'mine' ? `Not ${san}: you usually play ${main.s} here (${main.n} games). Try it.` : `${san} isn't a main move here. ${d.expect.map((m) => `${m.s} (${pct(m.share)})`).join(', ')}. Try again.`;
@@ -281,8 +293,8 @@ export function createOpenings(ctx) {
     O.box.innerHTML = `<div class="ls-head"><button data-ls="list">← Train</button><h3>Opening trainer</h3></div>
       <p class="field-note">${O.mode === 'mine' ? 'Your repertoire from your chess.com games (the last six months).' : O.mode === 'band' ? 'What lichess players around your rating play (blitz, rapid and classical).' : 'The main lines of master games (lichess masters database).'}</p>
       <div class="import-row"><input id="openUser" type="text" value="${esc(O.user)}" placeholder="chess.com username" autocomplete="off" spellcheck="false" aria-label="chess.com username"><button data-op="load">${O.tree ? 'Reload' : 'Load my games'}</button></div>
-      <div class="seg" id="openMode">${modes.map(([v, l]) => `<button data-op="mode" data-v="${v}" aria-selected="${O.mode === v}">${l}</button>`).join('')}</div>
-      <div class="seg" id="openColor"><button data-op="color" data-v="w" aria-selected="${O.color === 'w'}">As White</button><button data-op="color" data-v="b" aria-selected="${O.color === 'b'}">As Black</button></div>
+      <div class="seg" id="openMode">${modes.map(([v, l]) => `<button data-op="mode" data-v="${v}" aria-pressed="${O.mode === v}">${l}</button>`).join('')}</div>
+      <div class="seg" id="openColor"><button data-op="color" data-v="w" aria-pressed="${O.color === 'w'}">As White</button><button data-op="color" data-v="b" aria-pressed="${O.color === 'b'}">As Black</button></div>
       ${body}`;
   }
 
@@ -322,7 +334,7 @@ export function createOpenings(ctx) {
     if (O.tree) fillMasters(++O.gen);
   }
 
-  function close() { O.gen++; O.drill = null; }
+  function close() { O.gen++; O.drill = null; O.box = null; }
 
   return { open, close, render, renderBoard, onClick, state: O };
 }

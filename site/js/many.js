@@ -1,4 +1,4 @@
-import { Engine, onEngineDownload } from './engine.js';
+import { Engine, NetError, onEngineDownload, whyFull } from './engine.js';
 import { analyse, openingName, DEPTHS } from './review.js';
 import { loadOpeningNames, openingTrail } from './opening-names.js';
 import { chances } from './judge.js';
@@ -281,10 +281,10 @@ export function createMany(ctx) {
     run: null, speed: store.get('manySpeed', null), calibrating: null, report: null, shown: PAGE, filter: 'all', sel: null,
     cache: new Map(), download: null, loaded: false, note: null, lock: null,
   };
-  onEngineDownload((p) => { M.download = p.failed || p.done ? null : p; if (M.run || M.calibrating) renderRun(); });
+  onEngineDownload((p) => { if (p.memory) return; M.download = p.failed || p.done ? null : p; if (M.run || M.calibrating) renderRun(); });
 
   const visible = () => !document.querySelector('[data-pane="many"]')?.hidden;
-  const engineCount = () => Math.max(1, Math.min(6, ctx.engineSettings().searchEngines || ctx.autoEngines()));
+  const engineCount = () => (M.plan ? M.plan.k * (1 + 0.7 * (M.plan.threads - 1)) : Math.max(1, Math.min(6, ctx.engineSettings().searchEngines || ctx.autoEngines())));
   const net = () => ctx.engineSettings().searchNet;
 
   async function refresh() {
@@ -304,9 +304,11 @@ export function createMany(ctx) {
     rebuild();
   }
 
+  const reviewable = () => M.entries.filter((e) => e.rules === 'chess' && e.color);
+
   function inScope() {
     const s = M.scope;
-    const std = M.entries.filter((e) => e.rules === 'chess');
+    const std = reviewable();
     if (s.startsWith('n')) return std.slice(0, +s.slice(1));
     if (s.startsWith('y')) return std.filter((e) => String(e.year) === s.slice(1));
     return std;
@@ -344,7 +346,7 @@ export function createMany(ctx) {
     if (!r.ok || !r.moves?.length) return;
     const fens = [10, 20, 30].map((k) => r.moves[Math.min(r.moves.length - 1, k)].fen).filter((f) => !info(f).outcome);
     if (!fens.length) return;
-    const eng = new Engine('many-speed', () => ({ net: net(), threads: 1, hash: 32 }));
+    const eng = new Engine('many-speed', () => ({ net: net(), threads: 1, hash: 32 }), { priority: 1 });
     M.calibrating = eng;
     renderControls();
     try {
@@ -364,10 +366,10 @@ export function createMany(ctx) {
     }
   }
 
-  async function evalOne(eng, fen, nodes, inflight) {
+  async function evalOne(eng, fen, nodes, inflight, net) {
     const key = fenKey(fen) + '|' + nodes;
     const hit = M.cache.get(key);
-    if (hit) return hit;
+    if (hit && (!hit.net || hit.net === net)) return hit;
     if (inflight.has(key)) {
       try { return await inflight.get(key); } catch (err) { if (err?.message === 'cancelled') throw err; }
       const again = M.cache.get(key);
@@ -384,7 +386,7 @@ export function createMany(ctx) {
         if (r.stopped) throw new Error(eng.crashes > crashes ? 'skip' : 'cancelled');
         const lines = r.lines.filter((l) => l.cp != null || l.mate != null).map((l) => ({ cp: l.cp, mate: l.mate, pv: (l.pv || []).slice(0, 12) }));
         if (!lines.length) throw new Error('skip');
-        out = { lines, best: r.best };
+        out = { lines, best: r.best, net };
       }
       if (M.cache.size > 40000) M.cache.delete(M.cache.keys().next().value);
       M.cache.set(key, out);
@@ -394,12 +396,11 @@ export function createMany(ctx) {
     try { return await job; } finally { inflight.delete(key); }
   }
 
-  async function keepAwake(on) {
-    try {
-      if (on && !M.lock && navigator.wakeLock) M.lock = await navigator.wakeLock.request('screen');
-      if (!on && M.lock) { await M.lock.release(); M.lock = null; }
-    } catch { M.lock = null; }
-  }
+  const keepAwake = (on) => ctx.keepAwake?.('many', on);
+  const settle = (p, ms) => new Promise((resolve) => {
+    const t = setTimeout(() => resolve(null), ms);
+    Promise.resolve(p).then((v) => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(null); });
+  });
 
   async function start() {
     if (M.run || !M.acct) return;
@@ -407,16 +408,22 @@ export function createMany(ctx) {
     const note = $('manyNote');
     if (!list.length) { note.className = 'field-note good'; note.textContent = `Every game here is already reviewed at ${DEPTHS[M.depth].label} depth or deeper.`; return; }
     if (M.calibrating) { M.calibrating.terminate(); M.calibrating = null; }
-    const nodes = nodesFor(M.depth), k = engineCount(), acct = M.acct;
-    const engines = Array.from({ length: k }, (_, i) => new Engine('many' + i, () => ({ net: net(), threads: 1, hash: 32 })));
-    const run = { acct, nodes, depth: M.depth, engines, total: list.length, done: 0, failed: 0, positions: 0, t0: performance.now(), status: 'running', est: estimate(list, M.depth) };
+    const nodes = nodesFor(M.depth), acct = M.acct;
+    const run = { acct, nodes, depth: M.depth, engines: [], total: list.length, done: 0, failed: 0, skipped: 0, positions: 0, t0: performance.now(), status: 'running', est: estimate(list, M.depth), net: null, note: '' };
     M.run = run;
+    const plan = await ctx.searchPlan();
+    if (M.run !== run || run.status !== 'running') return;
+    run.net = plan.net;
+    if (plan.why && plan.why !== 'unavailable' && net() === 'full') run.note = `The full network couldn't start on this device (${whyFull(plan.why)}), so these reviews use the lite one.`;
+    const engineFor = (i) => new Engine('many' + i, { net: run.net, threads: plan.threads, hash: 32 }, { strict: true, priority: 3 });
+    const engines = Array.from({ length: plan.k }, (_, i) => engineFor(i));
+    run.engines = engines;
     note.className = 'field-note';
     note.textContent = '';
     keepAwake(true);
     renderControls();
     renderRun();
-    const [book, names] = await Promise.all([ctx.loadBook(), loadOpeningNames()]);
+    const extras = Promise.all([settle(ctx.loadBook(), 20000), settle(loadOpeningNames(), 20000)]);
     const live = () => M.run === run && run.status === 'running';
     const open = [], inflight = new Map(), later = [];
     let gi = 0, lastPaint = 0;
@@ -425,17 +432,37 @@ export function createMany(ctx) {
       renderRun();
       if (now - lastPaint > 4000 && visible() && !$('manyOut').contains(document.activeElement)) { lastPaint = now; rebuild(); renderReport(); }
     };
+    const stopSaving = (err) => {
+      if (run.status !== 'running') return;
+      run.status = 'error';
+      run.error = /quota|space/i.test(err?.name + ' ' + err?.message) ? 'The browser ran out of room to store the reviews.' : `The reviews couldn't be saved in this browser (${err?.message || err?.name || 'storage error'}). Reload the page and press Carry on.`;
+    };
+    const unreadable = (e) => {
+      if (run.gone) return;
+      const stub = { id: e.id, acct: e.acct, v: V, nodes: 1e15, bad: true };
+      if (M.acct === acct) M.reviews.set(stub.id, stub);
+      ctx.library.putReviews([stub]).catch(stopSaving);
+    };
     const finish = async (o) => {
+      let rec = null;
       try {
+        const [book, names] = await extras;
         const g = { start: o.r.start_fen, moves: o.r.moves, pgn: o.e.raw.pgn, headers: o.r.headers || {} };
         const res = analyse(g, o.evals, { book, replay: ctx.replay, legalCount: (f) => info(f).legal.length, legalMoves: (f) => info(f).legal.map((m) => m.u), names });
         res.headers = g.headers;
-        const rec = summarizeGame(o.e, res, o.positions, o.r.moves, nodes, names);
-        await ctx.library.putReviews([rec], [{ id: o.e.id, acct: o.e.acct, nodes, ev: compactEvals(o.evals) }]);
-        if (M.acct === acct) M.reviews.set(rec.id, rec);
-      } catch (err) {
+        rec = summarizeGame(o.e, res, o.positions, o.r.moves, nodes, names);
+      } catch {
         run.failed++;
-        if (/quota|space/i.test(err?.name + ' ' + err?.message)) { run.status = 'error'; run.error = 'The browser ran out of room to store the reviews.'; }
+        unreadable(o.e);
+      }
+      if (rec && !run.gone) {
+        try {
+          await ctx.library.putReviews([rec], [{ id: o.e.id, acct: o.e.acct, nodes, ev: compactEvals(o.evals) }]);
+          if (M.acct === acct) M.reviews.set(rec.id, rec);
+        } catch (err) {
+          run.skipped++;
+          stopSaving(err);
+        }
       }
       run.done++;
       paint();
@@ -444,7 +471,7 @@ export function createMany(ctx) {
       while (gi < list.length) {
         const e = list[gi++];
         const r = ctx.parseGame(e.raw.pgn);
-        if (!r.ok || r.error || !r.moves?.length) { run.failed++; run.done++; continue; }
+        if (!r.ok || r.error || !r.moves?.length) { run.failed++; run.done++; unreadable(e); continue; }
         const positions = [r.start_fen, ...r.moves.map((m) => m.fen)];
         const o = { e, r, positions, evals: new Array(positions.length), next: 0, left: positions.length };
         positions.forEach((f, i) => { const c = M.cache.get(fenKey(f) + '|' + nodes); if (c) { o.evals[i] = c; o.left--; } });
@@ -467,22 +494,33 @@ export function createMany(ctx) {
       if (o.closed) return;
       o.closed = true;
       open.splice(open.indexOf(o), 1);
-      run.failed++;
+      run.skipped++;
       run.done++;
       paint();
     };
     let lost = 0;
-    await Promise.allSettled(engines.map(async (eng) => {
+    await Promise.allSettled(engines.map(async (first, slot) => {
+      let eng = first, swaps = 0;
       for (let t = task(); t && live(); t = task()) {
         let ev;
-        try { ev = await evalOne(eng, t.o.positions[t.i], nodes, inflight); } catch (err) {
-          if (!live() || err?.message === 'cancelled') return;
-          if (err?.message === 'skip') { drop(t.o); continue; }
+        try { ev = await evalOne(eng, t.o.positions[t.i], nodes, inflight, run.net); } catch (err) {
+          if (!live()) return;
           t.o.next = Math.min(t.o.next, t.i);
+          if (err instanceof NetError && run.net === 'full') {
+            run.net = 'lite';
+            run.note = `The full network couldn't start on this device (${whyFull(err.reason)}), so these reviews use the lite one.`;
+          } else if (err?.message === 'skip') { drop(t.o); continue; }
           eng.terminate();
-          if (++lost === engines.length) { run.status = 'error'; run.error = err?.message || String(err); }
+          if (++swaps <= 3 || err instanceof NetError) {
+            eng = engineFor(slot);
+            engines[slot] = eng;
+            renderRun();
+            continue;
+          }
+          if (++lost === engines.length) { run.status = 'error'; run.error = err?.message === 'cancelled' ? 'Stockfish kept stopping.' : err?.message || String(err); }
           return;
         }
+        swaps = 0;
         if (t.o.closed) continue;
         if (!t.o.evals[t.i]) { t.o.evals[t.i] = ev; t.o.left--; }
         run.positions++;
@@ -512,7 +550,7 @@ export function createMany(ctx) {
   }
 
   function scopeOptions() {
-    const std = M.entries.filter((e) => e.rules === 'chess');
+    const std = reviewable();
     const years = [...new Set(std.map((e) => e.year).filter(Boolean))].sort((a, b) => b - a);
     const opts = [['all', `All ${plural(std.length, 'game')}`]];
     for (const k of [100, 500, 1000, 2000]) if (std.length > k) opts.push(['n' + k, `The newest ${fmt(k)}`]);
@@ -536,6 +574,7 @@ export function createMany(ctx) {
     const list = inScope();
     const nodes = nodesFor(M.depth);
     const done = list.filter((e) => reviewedAt(e, nodes)).length;
+    const bad = list.filter((e) => M.reviews.get(e.id)?.bad).length;
     const left = list.length - done;
     $('manyDepth').innerHTML = CHOICES.map((d) => {
       const todo = list.filter((e) => !reviewedAt(e, nodesFor(d)));
@@ -550,15 +589,17 @@ export function createMany(ctx) {
     go.textContent = !left ? 'All reviewed' : done ? `Carry on: ${plural(left, 'game')} to go` : `Review ${plural(left, 'game')}`;
     $('manyStop').hidden = !M.run;
     const est = estimate(list.filter((e) => !reviewedAt(e, nodes)), M.depth);
-    const k = engineCount();
+    const k = M.plan?.k || Math.round(engineCount());
     const el = $('manyEstimate');
     el.className = 'field-note';
-    if (!left) el.textContent = M.last?.status === 'done' ? '' : `All ${plural(list.length, 'game')} here are reviewed at ${DEPTHS[M.depth].label} depth or deeper.`;
+    const who = M.accounts.find((x) => x.acct === M.acct)?.name || 'this player';
+    if (!list.length) el.textContent = M.entries.length ? `None of these ${plural(M.entries.length, 'game')} has ${who} playing standard chess, so there's nothing to review here.` : '';
+    else if (!left) el.textContent = M.last?.status === 'done' ? '' : `All ${plural(list.length - bad, 'game')} here are reviewed at ${DEPTHS[M.depth].label} depth or deeper.${bad ? ` ${plural(bad, 'game')} couldn't be read.` : ''}`;
     else if (M.calibrating) el.textContent = 'Timing Stockfish on this computer to estimate how long this takes…';
     else if (est == null) el.textContent = `${plural(left, 'game')} to review.`;
     else {
       const big = est > 3 * 3600000;
-      el.textContent = `${done ? `${fmt(done)} of ${fmt(list.length)} already reviewed. ` : ''}Reviewing ${plural(left, 'game')} at ${DEPTHS[M.depth].label} depth takes ${duration(est)} here (${plural(k, 'copy', 'copies')} of Stockfish at once). There's no limit on games: more just takes longer, you can stop and carry on any time, and the plan fills in as games finish.${big ? ' Fast is plenty for finding mistakes.' : ''}`;
+      el.textContent = `${done - bad ? `${fmt(done - bad)} of ${fmt(list.length)} already reviewed. ` : ''}Reviewing ${plural(left, 'game')} at ${DEPTHS[M.depth].label} depth takes ${duration(est)} here (${plural(k, 'copy', 'copies')} of Stockfish at once${M.plan?.threads > 1 ? `, ${M.plan.threads} threads` : ''}).${M.plan?.why && M.plan.why !== 'unavailable' && net() === 'full' ? ` The full network isn't starting here right now (${whyFull(M.plan.why)}), so the lite one does the work.` : ''} There's no limit on games: more just takes longer, you can stop and carry on any time, and the plan fills in as games finish.${big ? ' Fast is plenty for finding mistakes.' : ''}`;
     }
   }
 
@@ -577,7 +618,7 @@ export function createMany(ctx) {
     if (!run) {
       const last = M.last;
       box.className = 'field-note' + (last?.status === 'error' ? ' bad' : '');
-      box.textContent = !last ? '' : last.status === 'error' ? `Stopped: ${last.error}` : last.status === 'stopped' ? `Stopped after ${plural(last.done, 'game')}. Press Carry on to go on from there.` : `Done: ${plural(last.done - last.failed, 'game')} reviewed${last.failed ? ` (${fmt(last.failed)} couldn't be read)` : ''} in ${duration(performance.now() - last.t0).replace(/^about /, '')}.`;
+      box.textContent = !last ? '' : last.status === 'error' ? `Stopped: ${last.error}` : last.status === 'stopped' ? `Stopped after ${plural(last.done, 'game')}. Press Carry on to go on from there.` : `Done: ${plural(last.done - last.failed - last.skipped, 'game')} reviewed${last.failed ? `; ${fmt(last.failed)} couldn't be read` : ''}${last.skipped ? `; ${fmt(last.skipped)} left for next time because Stockfish stopped on ${last.skipped === 1 ? 'it' : 'them'}` : ''} in ${duration(performance.now() - last.t0).replace(/^about /, '')}.`;
       return;
     }
     const secs = (performance.now() - run.t0) / 1000;
@@ -587,12 +628,14 @@ export function createMany(ctx) {
     const share = run.total ? run.done / run.total : 0;
     $('manyBar').firstElementChild.style.width = `${Math.round(share * 100)}%`;
     box.className = 'field-note';
-    if (M.download && run.done === 0) {
+    if (M.download && run.done === 0 && run.net === 'full') {
       const d = M.download, mb = (x) => Math.round((x || 0) / 1048576);
       box.textContent = `Downloading Stockfish's full network first: ${mb(d.loaded)} of ${mb(d.total)} MB. It's kept in this browser, so this only happens once.`;
       return;
     }
-    box.textContent = `Reviewed ${fmt(run.done)} of ${plural(run.total, 'game')} (${pct(share)})${eta != null ? ` · ${duration(eta)} left` : ''} · ${fmt(run.positions)} positions looked at · ${plural(run.engines.length, 'engine')}. Keep this page open; you can use the rest of the app meanwhile.`;
+    const note = run.note ? `${run.note} ` : '';
+    if (!run.positions) { box.textContent = `${note}Starting Stockfish…`; return; }
+    box.textContent = `${note}Reviewed ${fmt(run.done)} of ${plural(run.total, 'game')} (${pct(share)})${eta != null ? ` · ${duration(eta)} left` : ''} · ${fmt(run.positions)} positions looked at · ${plural(run.engines.length, 'engine')}${run.engines.length === 1 && M.plan?.threads > 1 ? ` with ${M.plan.threads} threads` : ''}. Keep this page open; you can use the rest of the app meanwhile.`;
   }
 
   function kindName(k) { return KINDS[k]?.name || k; }
@@ -813,6 +856,7 @@ export function createMany(ctx) {
   }
 
   async function onShow() {
+    M.plan = await ctx.searchPlan();
     await refresh();
     renderAll();
     ctx.render();
@@ -833,7 +877,20 @@ export function createMany(ctx) {
     pane.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); pane.classList.add('drop'); } });
     pane.addEventListener('dragleave', (e) => { if (!pane.contains(e.relatedTarget)) pane.classList.remove('drop'); });
     pane.addEventListener('drop', (e) => { e.preventDefault(); pane.classList.remove('drop'); addFiles([...(e.dataTransfer?.files || [])]); });
-    ctx.library.onChange(() => { if (!M.run && visible()) refresh().then(renderAll).catch(() => {}); });
+    ctx.library.onChange(() => {
+      const run = M.run;
+      if (run) {
+        ctx.library.accountList().then((list) => {
+          if (M.run !== run || list.some((x) => x.acct === run.acct)) return;
+          run.gone = true;
+          stop();
+          run.status = 'error';
+          run.error = 'Those games were removed from this browser.';
+        }).catch(() => {});
+        return;
+      }
+      if (visible()) refresh().then(renderAll).catch(() => {});
+    });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && M.run) keepAwake(true); });
   }
 

@@ -1,4 +1,4 @@
-import { Engine, formatEval, onEngineDownload } from './engine.js';
+import { Engine, NetError, formatEval, onEngineDownload, whyFull } from './engine.js';
 import { winPercent, moveAccuracy, negateScore, toWhite, gameAccuracy } from './accuracy.js';
 import { compareMove, chances } from './judge.js';
 import { explainSlip } from './motifs.js';
@@ -8,7 +8,13 @@ import { logActivity } from './plan.js';
 import { loadOpeningNames, openingTrail, openingText } from './opening-names.js';
 import { mateName } from './mates.js';
 import { classifyMove, sacrifice, see, ERRORS, TABLE_ORDER, TUNING, CLASSES } from './classify.js';
-import { mapOf, targetsOf } from './chess-util.js';
+import { mapOf, targetsOf, attackers, sideOf as stm, other as otherSide } from './chess-util.js';
+
+function checked(fen) {
+  const map = mapOf(fen), me = stm(fen), king = me === 'w' ? 'K' : 'k';
+  for (const [sq, p] of map) if (p === king) return attackers(map, sq, otherSide(me)).length > 0;
+  return false;
+}
 import { openingAt } from './opening-names.js';
 import { classIcon, iconInner, CLASS_COLOR } from './class-icons.js';
 import { describeMove, narrateLine, positionNotes, sanLine, scoreText, moveFacts, factPhrases, compareOptions } from './explain.js';
@@ -112,9 +118,9 @@ export function analyse(game, evals, { book = null, replay = null, legalCount = 
     const threat = /\+$/.test(mv.s) || targetsOf(mapOf(positions[i + 1]), mv.u.slice(2, 4)).length > 0;
     const loss = bestU === mv.u ? 0 : Math.max(0, (wb - wa) / 100);
     const freeGain = /x/.test(mv.s) ? see(mapOf(fen), mv.u.slice(2, 4), mover) : 0;
-    const inCheck = /\+|#/.test(prev?.s || '');
+    const inCheck = prev ? /\+|#/.test(prev.s || '') : checked(fen);
     const inputs = {
-      u: mv.u, best: bestU, epBefore: wb / 100, epAfter: wa / 100, epSecond: second ? winPercent(sc(second)) / 100 : null,
+      u: mv.u, best: bestU, mates: /#$/.test(mv.s || ''), epBefore: wb / 100, epAfter: wa / 100, epSecond: second ? winPercent(sc(second)) / 100 : null,
       legal: legalCount ? legalCount(fen) : 2, book: !!bk || !!named, recapture, prevLoss: i ? per[i - 1].loss : 0, sac,
       oppBest: opp[0] ? winPercent(sc(opp[0])) / 100 : null, oppSecond: opp[1] ? winPercent(sc(opp[1])) / 100 : null, threat, freeGain, inCheck,
       elo: +(game.headers?.[mover === 'w' ? 'WhiteElo' : 'BlackElo']) || 0,
@@ -215,9 +221,11 @@ export function createReview(ctx) {
   if (!DEPTHS[R.depth]) R.depth = 'standard';
   const saveOpts = () => ctx.store.set('reviewOpts', R.opt);
   onEngineDownload((p) => {
+    if (p.memory) return;
     R.download = p.failed || p.done ? null : p;
-    if (!R.run || R.run.status !== 'running' || R.result) return;
+    if (!R.run || R.run.status !== 'running') return;
     if (!R.download && R.run.done === 0) R.run.t0 = performance.now();
+    if (R.result) { const bar = $('rvRerun'); if (bar) bar.outerHTML = rerunHtml(R.run); return; }
     renderOut();
   });
 
@@ -251,10 +259,11 @@ export function createReview(ctx) {
 
   function players(g) {
     const h = g.headers || {}, m = g.meta || {};
-    const nm = (x) => (x && x !== '?' ? x : null);
+    const nm = (x) => (typeof x === 'string' && x && x !== '?' ? x : null);
+    const elo = (...xs) => { for (const x of xs) { const n = Math.round(+x); if (x != null && x !== '' && Number.isFinite(n) && n > 0) return n; } return null; };
     return {
-      w: { name: nm(m.white) || nm(h.White) || 'White', elo: m.whiteElo || (h.WhiteElo && +h.WhiteElo) || null },
-      b: { name: nm(m.black) || nm(h.Black) || 'Black', elo: m.blackElo || (h.BlackElo && +h.BlackElo) || null },
+      w: { name: nm(m.white) || nm(h.White) || 'White', elo: elo(m.whiteElo, h.WhiteElo) },
+      b: { name: nm(m.black) || nm(h.Black) || 'Black', elo: elo(m.blackElo, h.BlackElo) },
     };
   }
 
@@ -313,6 +322,7 @@ export function createReview(ctx) {
     const p = g ? players(g) : null;
     const moves = g ? Math.ceil(g.moves.length / 2) : 0;
     $('reviewRun').textContent = same ? (res.nodes === DEPTHS[R.depth].nodes ? 'Review again' : `Review again at ${DEPTHS[R.depth].label}`) : 'Review the game';
+    $('reviewRun').disabled = !g;
     $('reviewSummary').textContent = g ? `${p.w.name} – ${p.b.name} · ${moves} move${moves === 1 ? '' : 's'} · ${same ? depthName(res.nodes) : DEPTHS[R.depth].label}` : 'Pick a game to review';
     const key = `${g ? sigOf(g) : ''}|${res?.sig || ''}`;
     if (R.foldKey !== key) {
@@ -360,9 +370,10 @@ export function createReview(ctx) {
     renderOut();
   }
 
-  async function evalPosition(engine, fen, nodes) {
+  async function evalPosition(engine, fen, nodes, net) {
     const key = fenKey(fen) + '|' + nodes;
-    if (R.cache.has(key)) return R.cache.get(key);
+    const hit = R.cache.get(key);
+    if (hit && (!hit.net || hit.net === net)) return hit;
     const inf = info(fen);
     let out;
     if (inf.outcome?.kind === 'checkmate') out = { lines: [{ mate: -1, pv: [] }] };
@@ -372,33 +383,127 @@ export function createReview(ctx) {
       if (r.stopped) throw new Error('cancelled');
       const lines = r.lines.filter((l) => l.cp != null || l.mate != null).map((l) => ({ cp: l.cp, mate: l.mate, pv: l.pv || [] }));
       if (!lines.length) throw new Error('Stockfish returned no score');
-      out = { lines, best: r.best };
+      out = { lines, best: r.best, net };
     }
     if (R.cache.size > 6000) R.cache.delete(R.cache.keys().next().value);
     R.cache.set(key, out);
     return out;
   }
 
+  const settle = (p, ms) => new Promise((resolve) => {
+    const t = setTimeout(() => resolve(null), ms);
+    Promise.resolve(p).then((v) => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(null); });
+  });
+
+  const liteNote = (why) => `The full network couldn't start on this device (${whyFull(why)}), so this review used the lite one.`;
+
+  async function evaluateAll(runState, positions, plan, live, tick) {
+    for (;;) {
+      const todo = [];
+      positions.forEach((_, i) => { if (!runState.evals[i]) todo.push(i); });
+      const made = [];
+      let netTrouble = null, alive = plan.k, lastErr = null;
+      const misses = new Map();
+      const make = (slot) => {
+        const e = new Engine('review' + slot, { net: runState.net, threads: plan.threads, hash: 32 }, { strict: true, priority: 3 });
+        made.push(e);
+        runState.engines = made;
+        return e;
+      };
+      const worker = async (slot) => {
+        let e = make(slot);
+        try {
+          while (live() && !netTrouble) {
+            const i = todo.shift();
+            if (i == null) return;
+            try {
+              runState.evals[i] = await evalPosition(e, positions[i], runState.nodes, runState.net);
+              runState.done++;
+              runState.phase = 'running';
+              tick();
+            } catch (err) {
+              if (!live() || netTrouble) return;
+              todo.unshift(i);
+              if (err instanceof NetError) { netTrouble = err.reason; for (const x of made) x.terminate(); return; }
+              lastErr = err;
+              const n = (misses.get(i) || 0) + 1;
+              misses.set(i, n);
+              e.terminate();
+              runState.restarts++;
+              if (n > 1) return;
+              e = make(slot);
+              tick();
+            }
+          }
+        } finally {
+          e.terminate();
+          alive--;
+        }
+      };
+      await Promise.allSettled(Array.from({ length: plan.k }, (_, slot) => worker(slot)));
+      for (const e of made) e.terminate();
+      if (!live()) return;
+      if (netTrouble && runState.net === 'full') {
+        runState.net = 'lite';
+        runState.note = liteNote(netTrouble);
+        runState.evals = new Array(positions.length);
+        runState.done = 0;
+        plan = await ctx.searchPlan({ net: 'lite' });
+        runState.k = plan.k;
+        runState.threads = plan.threads;
+        runState.t0 = performance.now();
+        tick();
+        continue;
+      }
+      const left = positions.filter((_, i) => !runState.evals[i]).length;
+      if (left && !alive) {
+        runState.status = 'error';
+        const at = [...misses.keys()].sort((a, b) => a - b)[0];
+        runState.error = at > 0 ? `Stockfish kept stopping at ${moveLabelAt(runState.g, at)}${lastErr?.message && lastErr.message !== 'cancelled' ? ` (${lastErr.message})` : ''}. Try again, or pick a lighter depth.` : (lastErr?.message && lastErr.message !== 'cancelled' ? lastErr.message : 'Stockfish kept stopping. Try again.');
+      }
+      return;
+    }
+  }
+
+  function moveLabelAt(g, i) {
+    const m = g.moves[i - 1];
+    if (!m) return 'the start';
+    const fen = i > 1 ? g.moves[i - 2].fen : g.start;
+    const parts = fen.split(' ');
+    const num = +(parts[5] || 1) || 1;
+    return parts[1] === 'w' ? `${num}. ${m.s}` : `${num}… ${m.s}`;
+  }
+
   function analyseWith(g, evals, book, names) {
     return analyse(g, evals, { book, replay: ctx.replay, legalCount: (f) => info(f).legal.length, legalMoves: (f) => info(f).legal.map((m) => m.u), names });
   }
 
-  async function run() {
+  async function run({ again = true } = {}) {
     const g = sourceGame();
     if (!g) return;
-    stop();
     const nodes = DEPTHS[R.depth].nodes;
-    const es = ctx.engineSettings();
-    const k = Math.max(1, Math.min(6, es.searchEngines || ctx.autoEngines()));
-    const engines = Array.from({ length: k }, (_, i) => new Engine('review' + i, () => ({ net: ctx.engineSettings().searchNet, threads: 1, hash: 32 })));
+    const done = R.result && R.result.sig === sigOf(g) && R.result.nodes === nodes && !(R.run && R.run.status === 'running');
+    if (done && !again) {
+      if (g.origin === 'loaded' && g.pick != null) R.ply = Math.max(0, Math.min(g.pick, R.result.per.length));
+      if (R.wantView) R.view = R.wantView;
+      R.wantView = null;
+      R.retry = null;
+      R.explore = null;
+      describeSource();
+      renderOut();
+      ctx.render();
+      return;
+    }
+    stop();
     const positions = [g.start, ...g.moves.map((m) => m.fen)];
-    const runState = { g, nodes, engines, evals: new Array(positions.length), done: 0, total: positions.length, status: 'running', t0: performance.now() };
+    const runState = { g, nodes, engines: [], evals: new Array(positions.length), done: 0, total: positions.length, status: 'running', t0: performance.now(), net: null, note: '', restarts: 0, phase: 'starting' };
     const keep = R.result && R.result.sig === sigOf(g) ? R.result : null;
     runState.keep = !!keep;
     R.run = runState;
     if (!keep) {
       R.result = null;
       R.retry = null;
+      R.practiceSide = null;
       R.fixed = new Map();
       R.showBest = false;
       R.explore = null;
@@ -408,31 +513,36 @@ export function createReview(ctx) {
     $('reviewRun').hidden = true;
     $('reviewStop').hidden = false;
     renderOut();
-    const [book, names] = await Promise.all([ctx.loadBook(), loadOpeningNames()]);
+    const extras = Promise.all([settle(ctx.loadBook(), 20000), settle(loadOpeningNames(), 20000)]);
     const tick = throttle(() => {
       if (R.run !== runState || runState.status !== 'running') return;
       if (R.result) { const bar = $('rvRerun'); if (bar) bar.outerHTML = rerunHtml(runState); else renderOut(); } else renderOut();
     }, 250);
     const live = () => R.run === runState && runState.status === 'running';
-    let next = 0;
-    await Promise.allSettled(engines.map(async (e) => {
-      try {
-        while (next < positions.length && live()) {
-          const i = next++;
-          runState.evals[i] = await evalPosition(e, positions[i], nodes);
-          runState.done++;
-          tick();
-        }
-      } catch (err) {
-        if (live() && err?.message !== 'cancelled') { runState.status = 'error'; runState.error = err?.message || String(err); }
+    ctx.keepAwake?.(runState, true);
+    try {
+      const plan = await ctx.searchPlan();
+      if (live()) {
+        runState.net = plan.net;
+        if (plan.why && plan.why !== 'unavailable' && ctx.engineSettings().searchNet === 'full') runState.note = liteNote(plan.why);
+        runState.k = plan.k;
+        runState.threads = plan.threads;
+        tick();
+        await evaluateAll(runState, positions, plan, live, tick);
       }
-    }));
-    for (const e of engines) e.terminate();
+    } catch (err) {
+      if (live()) { runState.status = 'error'; runState.error = err?.message || String(err); }
+    } finally {
+      ctx.keepAwake?.(runState, false);
+    }
+    for (const e of runState.engines) e.terminate();
+    const [book, names] = await extras;
     if (R.run !== runState) return;
     $('reviewRun').hidden = false;
     $('reviewStop').hidden = true;
     if (runState.done < positions.length || runState.status !== 'running') {
       if (runState.status === 'running') runState.status = 'stopped';
+      R.wantView = null;
       renderOut();
       return;
     }
@@ -441,6 +551,8 @@ export function createReview(ctx) {
     res.evals = runState.evals;
     res.book = book;
     res.nodes = nodes;
+    res.net = runState.net;
+    res.note = runState.note;
     res.sig = sigOf(g);
     res.openings = openingTrail(names, res.positions);
     const last = res.positions[res.positions.length - 1];
@@ -457,7 +569,7 @@ export function createReview(ctx) {
     const was = R.result;
     R.result = res;
     if (!(keep && was === keep)) R.view = R.wantView || 'report';
-    else { R.ply = Math.min(R.ply, res.per.length); R.retry = null; R.explore = null; }
+    else { R.ply = Math.min(R.ply, res.per.length); R.explore = null; if (R.retry && R.retry.ply > res.per.length) R.retry = null; }
     R.wantView = null;
     if (res.me && !(keep && was === keep)) ctx.setOrientation(res.me === 'b' ? 'black' : 'white');
     remember(g, res);
@@ -472,7 +584,10 @@ export function createReview(ctx) {
 
   function rerunHtml(run) {
     const pct = Math.round((run.done / run.total) * 100);
-    return `<div class="progress rv-rerun" id="rvRerun"><span>Reviewing again at ${esc(depthName(run.nodes))}: ${pct}%. This review stays until the new one is ready.</span><div class="bar"><i style="width:${pct}%;animation:none"></i></div></div>`;
+    const d = R.download && run.done === 0 && run.net === 'full' ? R.download : null;
+    const what = d ? `downloading the full network first (${Math.round((d.percent || 0) * 100)}%)` : run.done === 0 ? 'starting Stockfish' : `${pct}%`;
+    const bar = d ? `<i style="width:${Math.round((d.percent || 0) * 100)}%;animation:none"></i>` : run.done === 0 ? '<i></i>' : `<i style="width:${pct}%;animation:none"></i>`;
+    return `<div class="progress rv-rerun" id="rvRerun"><span>Reviewing again at ${esc(depthName(run.nodes))}: ${what}. This review stays until the new one is ready.</span><div class="bar">${bar}</div></div>`;
   }
 
   function sanOf(fen, u) {
@@ -527,11 +642,15 @@ export function createReview(ctx) {
     const eta = run.done > 2 ? Math.round((secs / run.done) * (run.total - run.done)) : null;
     if (run.status === 'error') return `<p class="msg bad">The review stopped: ${esc(run.error)}</p>`;
     if (run.status === 'stopped') return `<p class="msg warn">Review stopped after ${run.done} of ${run.total} positions.</p>`;
-    if (R.download && run.done === 0) {
+    const note = run.note ? `<p class="msg warn small">${esc(run.note)}</p>` : '';
+    if (R.download && run.done === 0 && run.net === 'full') {
       const d = R.download, mb = (n) => Math.round((n || 0) / 1048576), pct = Math.round((d.percent || 0) * 100);
       return `<div class="progress"><span>Downloading Stockfish's full network first: ${mb(d.loaded)} of ${mb(d.total)} MB (${pct}%). It's kept in this browser, so this only happens once; the review starts as soon as it's in.</span><div class="bar"><i style="width:${pct}%;animation:none"></i></div></div>`;
     }
-    return `<div class="progress"><span>Stockfish is looking at position ${run.done} of ${run.total} (${pctDone}%)${eta != null ? ` · about ${eta} s left` : ''} · ${run.engines.length} engine${run.engines.length > 1 ? 's' : ''} in parallel</span><div class="bar"><i style="width:${pctDone}%;animation:none"></i></div></div>`;
+    if (run.done === 0) return note + `<div class="progress"><span>Starting Stockfish${run.net === 'full' ? ' with the full network' : ''}…</span><div class="bar"><i></i></div></div>`;
+    const k = run.k || 1, how = run.threads > 1 ? ` · ${run.threads} threads` : k > 1 ? ` · ${k} engines in parallel` : '';
+    const again = run.restarts ? ` · Stockfish restarted ${run.restarts === 1 ? 'once' : run.restarts + ' times'}` : '';
+    return note + `<div class="progress"><span>Stockfish is looking at position ${run.done} of ${run.total} (${pctDone}%)${eta != null ? ` · about ${eta} s left` : ''}${how}${again}</span><div class="bar"><i style="width:${pctDone}%;animation:none"></i></div></div>`;
   }
 
   function renderOut() {
@@ -542,7 +661,7 @@ export function createReview(ctx) {
     const res = R.result;
     R.lineReg = [];
     R.want = new Set();
-    const tabs = `<div class="rv-viewbar"><div class="seg rv-tabs" id="rvView" aria-label="Review view"><button data-view="report" aria-selected="${R.view === 'report'}">Report</button><button data-view="moves" aria-selected="${R.view === 'moves'}">Move by move</button></div></div>`;
+    const tabs = `<div class="rv-viewbar"><div class="seg rv-tabs" id="rvView" role="tablist" aria-label="Review view"><button role="tab" data-view="report" aria-selected="${R.view === 'report'}">Report</button><button role="tab" data-view="moves" aria-selected="${R.view === 'moves'}">Move by move</button></div></div>`;
     const again = run.keep && run.status === 'running' ? rerunHtml(run) : run.keep && run.status === 'error' ? `<p class="msg bad">Reviewing again stopped: ${esc(run.error)}</p>` : '';
     const box = $('rvMoves');
     const was = box ? [box.scrollLeft, box.scrollTop] : null;
@@ -583,7 +702,7 @@ export function createReview(ctx) {
   }
 
   function reportHtml(res) {
-    return coachHtml(res) + accuracyHtml(res)
+    return (res.note ? `<p class="msg warn small">${esc(res.note)}</p>` : '') + coachHtml(res) + accuracyHtml(res)
       + `<div class="row rv-start"><button class="primary" data-rv="start">Start review</button><button data-rv="copy">Copy moves</button></div>`
       + graphHtml(res) + tableHtml(res) + phasesHtml(res) + openingHtml(res)
       + momentsHtml(res) + (res.clocks ? clockHtml(res) : '') + practiceHtml(res);
@@ -652,7 +771,7 @@ export function createReview(ctx) {
       const theirs = c === 'w' ? res.game.meta?.accuracy?.white : res.game.meta?.accuracy?.black;
       const a = adj?.[c];
       return `<div class="rv-side rv-accbox ${c}${res.me === c ? ' me' : ''}">
-        <div class="rv-name"><span class="rv-dot ${c}"></span>${esc(p.name)}${p.elo ? ` <span class="muted">(${p.elo})</span>` : ''}${res.me === c ? ' <span class="tag yours">You</span>' : ''}</div>
+        <div class="rv-name"><span class="rv-dot ${c}"></span>${esc(p.name)}${p.elo ? ` <span class="muted">(${esc(String(p.elo))})</span>` : ''}${res.me === c ? ' <span class="tag yours">You</span>' : ''}</div>
         <div class="rv-acc">${s.accuracy == null ? '–' : s.accuracy.toFixed(1)}</div>
         <div class="muted small">accuracy${a != null && s.accuracy != null && Math.abs(a - s.accuracy) >= 0.05 ? ` · <b>${a.toFixed(1)}</b> with your retries` : ''}${theirs != null ? ` · ${esc(res.game.meta.site)} said ${theirs.toFixed(1)}` : ''}</div>
       </div>`;
@@ -783,14 +902,15 @@ export function createReview(ctx) {
 
   function job(key, fn) {
     R.want?.add(key);
-    if (R.jobs.has(key)) return R.jobs.get(key);
-    const j = { status: 'running', value: null };
+    const had = R.jobs.get(key);
+    if (had && !(had.status === 'failed' && had.tries < 2 && Date.now() - had.at > 4000)) return had;
+    const j = { status: 'running', value: null, tries: (had?.tries || 0) + 1, at: Date.now() };
     R.jobs.set(key, j);
     const res = R.result;
     (R.chain = (R.chain || Promise.resolve()).then(async () => {
-      if (R.result !== res) { j.status = 'failed'; return; }
+      if (R.result !== res) { j.status = 'failed'; j.at = Date.now(); return; }
       if (R.want && !R.want.has(key)) { R.jobs.delete(key); return; }
-      try { j.value = await fn(); j.status = 'done'; } catch { j.status = 'failed'; }
+      try { j.value = await fn(); j.status = 'done'; } catch { j.status = 'failed'; j.at = Date.now(); }
       if (R.result === res && !R.retry) renderOut();
     }));
     return j;
@@ -824,7 +944,7 @@ export function createReview(ctx) {
       const num = base + Math.floor(ply / 2);
       const label = ply % 2 === 0 ? `${num}. ${m.s}` : k === 0 ? `${num}… ${m.s}` : m.s;
       ply++;
-      const on = R.explore?.line === nar.moves && R.explore.k === k;
+      const on = !!R.explore && R.explore.k === k && R.explore.fen === nar.steps[0].before && R.explore.line.length === nar.moves.length && R.explore.line.every((x, i) => x.u === nar.moves[i].u);
       return `<button class="rv-chip${on ? ' on' : ''}" data-xl="${id}:${k}" aria-label="Show the position after ${esc(label)}">${esc(label)}</button>`;
     }).join('');
     const ev = nar.score ? `<span class="rv-line-ev">${esc(scoreText(nar.score, nar.side))}</span>` : '';
@@ -870,7 +990,7 @@ export function createReview(ctx) {
 
   function deepHtml(res, p) {
     const fen = res.positions[p.i];
-    const head = `<details class="rv-deep"${R.deepOpen ? ' open' : ''}><summary>Stockfish's top lines before ${esc(moveLabel(res, p.i))}</summary>`;
+    const head = `<details class="rv-deep"${R.deepOpen ? ' open' : ''}><summary data-fold="deep">Stockfish's top lines before ${esc(moveLabel(res, p.i))}</summary>`;
     if (!R.deepOpen) return head + '</details>';
     if (info(fen).legal.length < 2) return head + '<p class="muted small">Only one legal move here.</p></details>';
     const j = job(`deep|${fen}`, async () => linesOf(fen, { nodes: Math.max(300000, res.nodes || 400000), multipv: 3 }));
@@ -896,7 +1016,7 @@ export function createReview(ctx) {
   function notesHtml(res, p, x) {
     const list = x.notes.filter((n) => n.w >= 8).slice(0, 5);
     if (!list.length) return '';
-    return `<details class="rv-notes"${R.notesOpen ? ' open' : ''}><summary>The position after ${esc(moveLabel(res, p.i))}</summary><ul>${list.map((n) => `<li>${esc(n.text)}.</li>`).join('')}</ul></details>`;
+    return `<details class="rv-notes"${R.notesOpen ? ' open' : ''}><summary data-fold="notes">The position after ${esc(moveLabel(res, p.i))}</summary><ul>${list.map((n) => `<li>${esc(n.text)}.</li>`).join('')}</ul></details>`;
   }
 
   function positionalProblem(res, p, x) {
@@ -996,13 +1116,14 @@ export function createReview(ctx) {
     const box = `<label class="rv-threat"><input type="checkbox" data-rv-threat${R.showThreat ? ' checked' : ''}> Show threats</label>`;
     if (!R.showThreat) return box;
     const fen = res.positions[R.ply];
-    const t = R.threats.get(fen);
+    let t = R.threats.get(fen);
+    if (t?.failedAt && Date.now() - t.failedAt > 5000) { R.threats.delete(fen); t = undefined; }
     if (t === undefined) {
       R.threats.set(fen, 'loading');
       threatOf(fen, { info, replay: ctx.replay }).then((x) => { R.threats.set(fen, x || null); if (R.result === res && res.positions[R.ply] === fen) { renderOut(); ctx.render(); } })
-        .catch(() => R.threats.set(fen, null));
+        .catch(() => { R.threats.set(fen, { failedAt: Date.now() }); if (R.result === res && res.positions[R.ply] === fen) renderOut(); });
     }
-    const line = t === 'loading' || t === undefined ? 'Looking for threats…' : t?.significant ? esc(t.text) : 'No real threat right now.';
+    const line = t?.failedAt ? 'Couldn\'t look for threats here. Step away and back to try again.' : t === 'loading' || t === undefined ? 'Looking for threats…' : t?.significant ? esc(t.text) : 'No real threat right now.';
     return `${box}<p class="rv-threat-line${t?.significant ? ' on' : ''}">${line}</p>`;
   }
 
@@ -1050,8 +1171,8 @@ export function createReview(ctx) {
   }
 
   function settingsHtml() {
-    const seg = (id, attr, value, opts) => `<div class="seg" id="${id}">${opts.map(([v, label]) => `<button data-${attr}="${v}" aria-selected="${value === v}">${label}</button>`).join('')}</div>`;
-    return `<details class="rv-settings"${R.settingsOpen ? ' open' : ''}><summary>Review settings</summary>
+    const seg = (id, attr, value, opts) => `<div class="seg" id="${id}">${opts.map(([v, label]) => `<button data-${attr}="${v}" aria-pressed="${value === v}">${label}</button>`).join('')}</div>`;
+    return `<details class="rv-settings"${R.settingsOpen ? ' open' : ''}><summary data-fold="settings">Review settings</summary>
       <div class="checks">
         <label><input type="checkbox" data-rv-opt="arrows"${R.opt.arrows ? ' checked' : ''}> Arrow for the better move on mistakes</label>
         <label><input type="checkbox" data-rv-opt="badge"${R.opt.badge ? ' checked' : ''}> Each move's icon on the board</label>
@@ -1072,11 +1193,11 @@ export function createReview(ctx) {
   }
 
   function practiceHtml(res) {
-    const side = R.practiceSide || res.me;
+    const side = res.me || R.practiceSide;
     const count = (c) => res.per.filter((p) => p.mover === c && isError(p)).length;
     const pick = res.me ? '' : `<div class="seg" id="rvSide" aria-label="Your side">
-      <button data-side="w" aria-selected="${side === 'w'}">I was White (${count('w')})</button>
-      <button data-side="b" aria-selected="${side === 'b'}">I was Black (${count('b')})</button></div>`;
+      <button data-side="w" aria-pressed="${side === 'w'}">I was White (${count('w')})</button>
+      <button data-side="b" aria-pressed="${side === 'b'}">I was Black (${count('b')})</button></div>`;
     const n = side ? count(side) : null;
     const kept = res.collected ? `<p class="field-note">${res.collected} position${res.collected === 1 ? '' : 's'} from this game ${res.collected === 1 ? 'was' : 'were'} added to Train → From your games (a win to convert, or a draw to hold).</p>` : '';
     return `<div class="rv-practice"><h3 class="rv-h">Learn from the mistakes</h3>${kept}
@@ -1248,7 +1369,7 @@ export function createReview(ctx) {
 
   function nav(where) {
     if (!R.result || R.retry) return false;
-    if (where === 'prevkey' || where === 'nextkey') { R.explore = null; if (R.view !== 'moves') R.view = 'moves'; stepKey(where === 'nextkey' ? 1 : -1); return true; }
+    if (where === 'prevkey' || where === 'nextkey') { stepKey(where === 'nextkey' ? 1 : -1); return true; }
     if (R.explore) {
       const L = R.explore;
       const k = { first: -1, prev: L.k - 1, next: L.k + 1, last: L.line.length - 1 }[where];
@@ -1265,7 +1386,12 @@ export function createReview(ctx) {
   function stepKey(dir) {
     const res = R.result;
     const n = res.per.length;
-    for (let k = R.ply + dir; k >= 1 && k <= n; k += dir) if (isKey(res, res.per[k - 1])) return go(k, true);
+    for (let k = R.ply + dir; k >= 1 && k <= n; k += dir) {
+      if (!isKey(res, res.per[k - 1])) continue;
+      R.explore = null;
+      if (R.view !== 'moves') R.view = 'moves';
+      return go(k, true);
+    }
     ctx.toast(dir > 0 ? 'No more key moves after this one' : 'No key moves before this one');
   }
 
@@ -1343,7 +1469,7 @@ export function createReview(ctx) {
     } else if (act === 'play') {
       ctx.playFrom(res.game.start, res.game.moves.slice(0, R.ply));
     } else if (act === 'practice') {
-      const mySide = R.practiceSide || res.me;
+      const mySide = res.me || R.practiceSide;
       if (!mySide) return;
       const p = res.players;
       const title = `${p.w.name} – ${p.b.name}`;
@@ -1429,7 +1555,7 @@ export function createReview(ctx) {
     R.pickedAt = Date.now();
     if (depth && DEPTHS[depth]) { R.depth = depth; ctx.setSeg('reviewDepth', 'depth', depth); }
     describeSource();
-    run();
+    run({ again: false });
   }
 
   function preload(start, moves, evals, depth) {

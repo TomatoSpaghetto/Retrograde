@@ -27,6 +27,7 @@ export function summarize(games, username) {
     const mine = white ? g.white : g.black;
     const theirs = white ? g.black : g.white;
     const res = mine.result;
+    if (!res || res === 'unknown') continue;
     const score = res === 'win' ? 1 : DRAWS.has(res) ? 0.5 : 0;
     const pgn = g.pgn || '';
     const cut = pgn.search(/\n\s*\n/);
@@ -38,13 +39,17 @@ export function summarize(games, username) {
     });
   }
   const byClass = {};
-  for (const c of CLASSES) {
-    const list = rows.filter((r) => r.cls === c);
+  const rated = (r) => Number.isFinite(r.rating) && r.rating > 0;
+  for (const c of [...CLASSES, 'other']) {
+    const list = rows.filter((r) => (c === 'other' ? !CLASSES.includes(r.cls) : r.cls === c));
     if (!list.length) continue;
+    const dated = list.filter((r) => rated(r) && r.t > 0).sort((a, b) => a.t - b.t);
+    const rt = list.filter(rated);
     byClass[c] = {
       games: list.length, w: list.filter((r) => r.score === 1).length, d: list.filter((r) => r.score === 0.5).length,
-      l: list.filter((r) => r.score === 0).length, first: list[0].rating, last: list[list.length - 1].rating,
-      peak: Math.max(...list.map((r) => r.rating)), points: list.map((r) => [r.t, r.rating]),
+      l: list.filter((r) => r.score === 0).length,
+      first: dated[0]?.rating ?? rt[0]?.rating ?? null, last: dated[dated.length - 1]?.rating ?? rt[rt.length - 1]?.rating ?? null,
+      peak: rt.length ? Math.max(...rt.map((r) => r.rating)) : null, points: c === 'other' ? [] : dated.map((r) => [r.t, r.rating]),
     };
   }
   const openings = new Map();
@@ -65,7 +70,8 @@ export function summarize(games, username) {
   };
 }
 
-export function rhythm(rows) {
+export function rhythm(all) {
+  const rows = all.filter((r) => r.t > 0);
   const slot = (h) => (h < 6 ? 'Night (0–6)' : h < 12 ? 'Morning (6–12)' : h < 18 ? 'Afternoon (12–18)' : 'Evening (18–24)');
   const by = (f) => {
     const m = new Map();
@@ -210,7 +216,8 @@ export function createProgress(ctx) {
       P.theory = null;
       note.textContent = P.data.rows.length ? `${P.data.rows.length.toLocaleString()} ${saved ? 'saved games' : 'games'}.` : `No standard chess games for ${user} in that time.`;
       render();
-      theory(P.data.rows, ctx.parseMoves).then((t) => { if (P.data && P.user === user) { P.theory = t; render(); } }).catch(() => {});
+      const data = P.data;
+      theory(data.rows, ctx.parseMoves).then((t) => { if (P.data === data) { P.theory = t; render(); } }).catch(() => {});
     } catch (err) {
       if (err?.name === 'AbortError' || P.ctl !== ctl) return;
       note.className = 'field-note bad';
@@ -224,14 +231,16 @@ export function createProgress(ctx) {
     const d = P.data;
     if (!d || !d.rows.length) return '';
     const classes = Object.keys(d.byClass);
-    const charted = classes.filter((c) => d.byClass[c].games >= 3);
+    const charted = classes.filter((c) => c !== 'other' && d.byClass[c].points.length >= 3);
     const series = charted.map((c) => ({ name: cap(c), slot: CLASSES.indexOf(c) + 1, points: d.byClass[c].points }));
     const chart = series.length ? lineChart('pgRating', series, { label: 'chess.com rating after each game', xFmt: monthFmt }) : '';
     const table = `<table class="rv-table pg-table"><thead><tr><th></th><th>Games</th><th>Won · drawn · lost</th><th>Rating</th></tr></thead><tbody>
       ${classes.map((c) => {
         const s = d.byClass[c];
-        const ch = s.last - s.first;
-        return `<tr><th scope="row">${cap(c)}</th><td>${s.games}</td><td>${s.w} · ${s.d} · ${s.l} <span class="muted">(${pct((s.w + s.d / 2) / s.games)})</span></td><td>${s.last} <span class="${ch >= 0 ? 'up' : 'down'}">${ch >= 0 ? '+' : '−'}${Math.abs(ch)}</span> <span class="muted">peak ${s.peak}</span></td></tr>`;
+        const n = (x) => String(Math.round(+x));
+        const ch = s.last != null && s.first != null ? s.last - s.first : null;
+        const rating = s.last == null ? '<span class="muted">–</span>' : `${n(s.last)}${ch != null && s.games > 1 ? ` <span class="${ch >= 0 ? 'up' : 'down'}">${ch >= 0 ? '+' : '−'}${n(Math.abs(ch))}</span>` : ''} <span class="muted">peak ${n(s.peak)}</span>`;
+        return `<tr><th scope="row">${c === 'other' ? 'Other' : cap(c)}</th><td>${s.games}</td><td>${s.w} · ${s.d} · ${s.l} <span class="muted">(${pct((s.w + s.d / 2) / s.games)})</span></td><td>${rating}</td></tr>`;
       }).join('')}</tbody></table>`;
     const op = d.openings.filter((o) => o.w.n + o.b.n >= 2).slice(0, 10);
     const cell = (x) => (x.n ? `${x.n} <span class="muted">· ${pct(x.s / x.n)}</span>` : '<span class="muted">–</span>');

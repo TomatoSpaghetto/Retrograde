@@ -47,10 +47,14 @@ export function bookFromJson(j) {
 let loading = null;
 export function loadBook(url = new URL('../book/masters.json', import.meta.url)) {
   if (!loading) {
-    loading = fetch(url)
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 30000);
+    const p = fetch(url, { signal: ctl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => (j ? bookFromJson(j) : null))
-      .catch(() => null);
+      .catch(() => null)
+      .then((b) => { clearTimeout(timer); if (!b && loading === p) setTimeout(() => { if (loading === p) loading = null; }, 30000); return b; });
+    loading = p;
   }
   return loading;
 }

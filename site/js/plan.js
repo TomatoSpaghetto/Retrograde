@@ -15,7 +15,10 @@ function save() {
   for (const fn of subs) fn();
 }
 
+if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === KEY) { days = load(); for (const fn of subs) fn(); } });
+
 export function logActivity(kind, n = 1) {
+  days = load();
   const d = today();
   days[d] = days[d] || {};
   days[d][kind] = (days[d][kind] || 0) + n;

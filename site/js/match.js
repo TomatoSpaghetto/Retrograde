@@ -329,7 +329,14 @@ export function makeMatch(ctx) {
       return `<div class="match-result" role="status"><b>${esc(M.over.text)}</b></div><div class="row match-acts">${again}</div>`;
     }
     let ask = '';
-    if (M.confirm?.type === 'resign') {
+    if (M.kind === 'online' && M.net?.away?.() && !M.confirm) {
+      const who = esc(name(other(M.me)));
+      const n = S.game?.moves.length || 0;
+      const acts = n < 2
+        ? '<button class="primary" data-m="abort">Abort the game</button><button data-m="wait">Keep waiting</button>'
+        : '<button class="primary" data-m="claim-win">Claim the win</button><button data-m="claim-draw">Call it a draw</button><button data-m="wait">Keep waiting</button>';
+      ask = `<div class="match-ask" role="alertdialog" aria-label="Opponent gone"><p>${who} hasn't been heard from for a minute. They may have closed the page or lost their connection.</p><div class="row">${acts}</div></div>`;
+    } else if (M.confirm?.type === 'resign') {
       ask = M.kind === 'online'
         ? `<div class="match-ask" role="alertdialog" aria-label="Resign"><p>Resign this game?</p><div class="row"><button class="danger" data-m="resign-yes" data-side="${M.me}">Resign</button><button data-m="cancel">Keep playing</button></div></div>`
         : `<div class="match-ask" role="alertdialog" aria-label="Resign"><p>Who is resigning?</p><div class="row"><button class="danger" data-m="resign-yes" data-side="w">White resigns</button><button class="danger" data-m="resign-yes" data-side="b">Black resigns</button><button data-m="cancel">Cancel</button></div><p class="muted small"><button class="linkish" data-m="abandon">End the game without a result</button></p></div>`;
@@ -379,9 +386,12 @@ export function makeMatch(ctx) {
     else if (m === 'resign-yes') resign(b.dataset.side);
     else if (m === 'abandon') { M.confirm = null; finish('*', 'Game ended without a result.'); }
     else if (m === 'pause') pause(!M.paused);
-    else if (m === 'again') { const o = { kind: M.kind, tc: M.tc, flip: M.flip }; start(o); }
-    else if (m === 'done') { end(); ctx.render(); ctx.afterMove(); }
+    else if (m === 'again') { const o = { kind: M.kind, tc: M.tc, flip: M.flip, start: S.game?.start }; start(o); }
+    else if (m === 'done') { end(); ctx.onDone?.(); ctx.render(); ctx.afterMove(); }
     else if (m === 'rematch') M.net?.rematch?.();
+    else if (m === 'claim-win') M.net?.claim?.('win');
+    else if (m === 'claim-draw') M.net?.claim?.('draw');
+    else if (m === 'wait') M.net?.wait?.();
     else if (m === 'leave') M.net?.leave?.();
     ctx.render();
   });

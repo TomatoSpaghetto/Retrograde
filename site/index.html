@@ -21,7 +21,14 @@
   </div>
   <nav class="tabs" id="tabs" aria-label="Sections">
     <button id="tab-setup" data-tab="setup"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3.5 3.5H12V12H3.5zM12 12h8.5v8.5H12z" fill="currentColor" opacity=".4"/></svg><span>Set up</span></button>
-    <button id="tab-play" data-tab="play"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6.6" r="3.1" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9.6 10.6h4.8l1.6 7.2H8zM5.8 20.6h12.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Play</span></button>
+    <div class="tab-group" data-group="play">
+      <button class="tab-menu-btn" id="menu-play" aria-haspopup="true" aria-expanded="false" aria-controls="menu-play-list"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6.6" r="3.1" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9.6 10.6h4.8l1.6 7.2H8zM5.8 20.6h12.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Play</span></button>
+      <div class="tab-menu" id="menu-play-list" role="menu" aria-labelledby="menu-play" hidden>
+        <button role="menuitem" id="tab-play" data-tab="play"><b>Play the computer</b><span>Stockfish or a human-like bot, with help if you want it</span></button>
+        <button role="menuitem" id="tab-pass" data-tab="pass"><b>Pass and play</b><span>Two players on this device, no help</span></button>
+        <button role="menuitem" id="tab-online" data-tab="online"><b>Online</b><span>Play someone who's looking for a game</span></button>
+      </div>
+    </div>
     <div class="tab-group" data-group="games">
       <button class="tab-menu-btn" id="menu-games" aria-haspopup="true" aria-expanded="false" aria-controls="menu-games-list"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Games</span></button>
       <div class="tab-menu" id="menu-games-list" role="menu" aria-labelledby="menu-games" hidden>
@@ -176,15 +183,24 @@
 
     <div data-pane="play" hidden>
       <div class="pane">
-        <header class="pane-head"><h2>Play</h2></header>
+        <header class="pane-head"><h2 id="playTitle">Play the computer</h2></header>
+        <div id="passOpts" class="mode-opts" hidden>
+          <label class="field" for="passClock">Clock
+            <select id="passClock"></select>
+          </label>
+          <label class="chip"><input type="checkbox" id="passFlip" checked><span>Turn the board for each player</span></label>
+          <p class="field-note">Two people on this device. The engine, hints, the eval bar, the coach and analysis stay off. A takeback or a draw needs the other player's OK.</p>
+          <div class="row"><button class="primary" id="passStart">Start the game</button></div>
+        </div>
+        <div id="onlineOpts" class="mode-opts" hidden></div>
         <div class="match-box" id="matchBox" hidden></div>
-        <p class="field-note" id="threatNote" hidden></p>
-        <div class="row play-acts">
+        <p class="field-note cpu-only" id="threatNote" hidden></p>
+        <div class="row play-acts cpu-only">
           <button id="hint">Hint</button>
           <button id="takeback">Take back</button>
           <button id="newGame" title="Start again from the set-up position">New game</button>
         </div>
-        <div class="chips chips-scroll" role="group" aria-label="Help on the board">
+        <div class="chips chips-scroll cpu-only" role="group" aria-label="Help on the board">
           <label class="chip"><input type="checkbox" id="coachOn"><span>Coach</span></label>
           <label class="chip"><input type="checkbox" id="evalOn" checked><span>Eval bar</span></label>
           <label class="chip"><input type="checkbox" id="arrowOn"><span>Best move</span></label>
@@ -192,32 +208,21 @@
           <label class="chip"><input type="checkbox" id="threatOn"><span>Threats</span></label>
         </div>
         <p class="msg" id="playMsg" aria-live="polite"></p>
-        <div class="coach" id="coachBox" hidden aria-live="polite"></div>
-        <p class="engine-info" id="engineInfo" aria-live="off"></p>
-        <div class="lines" id="engineLines" hidden></div>
-        <div class="cloud" id="cloudBox" hidden></div>
-        <p class="play-opening" id="playOpening" aria-live="polite"></p>
+        <div class="coach cpu-only" id="coachBox" hidden aria-live="polite"></div>
+        <p class="engine-info cpu-only" id="engineInfo" aria-live="off"></p>
+        <div class="lines cpu-only" id="engineLines" hidden></div>
+        <div class="cloud cpu-only" id="cloudBox" hidden></div>
+        <p class="play-opening cpu-only" id="playOpening" aria-live="polite"></p>
         <div class="movelist" id="playMoves"></div>
         <div class="row copy-row"><span class="muted small">Copy</span><button id="copyMoves">Moves</button><button id="copyPgn">PGN</button><button id="copyFen">FEN</button><button id="reviewPlay" class="push">Review this game</button></div>
-        <details class="fold" id="playSetup" open>
+        <details class="fold cpu-only" id="playSetup" open>
           <summary><span class="fold-what" id="playSummary">Game settings</span><span class="fold-chg" data-label="Change"></span></summary>
           <div class="fold-body">
             <div class="seg" id="oppSeg" aria-label="Opponent">
               <button data-opp="engine" aria-pressed="true">Stockfish</button>
               <button data-opp="maia" aria-pressed="false">Human-like</button>
               <button data-opp="none" aria-pressed="false">Both sides</button>
-              <button data-opp="pass" aria-pressed="false">Two players</button>
-              <button data-opp="online" aria-pressed="false">Online</button>
             </div>
-            <div id="passOpts" class="pane-sub" hidden>
-              <label class="field" for="passClock">Clock
-                <select id="passClock"></select>
-              </label>
-              <label class="chip"><input type="checkbox" id="passFlip" checked><span>Turn the board for each player</span></label>
-              <p class="field-note">Two people on this device. The engine, hints, the eval bar, the coach and analysis stay off until the game ends. A takeback or a draw needs the other player's OK.</p>
-              <div class="row"><button class="primary" id="passStart">Start the game</button></div>
-            </div>
-            <div id="onlineOpts" class="pane-sub" hidden></div>
             <div id="engineOpts" class="pane-sub">
               <div class="seg" id="colorSeg" aria-label="Your colour">
                 <button data-color="w" aria-pressed="true">I'm White</button>

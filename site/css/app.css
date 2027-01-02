@@ -790,6 +790,11 @@ body.locked #oppSeg,body.locked #passOpts,body.locked #engineOpts{opacity:.55;po
 #oppSeg{display:grid;grid-template-columns:repeat(3,1fr);gap:2px}
 #oppSeg button{white-space:nowrap;overflow:visible;text-overflow:clip;padding:8px 4px}
 body.seated .play-acts{display:none}
+body:is([data-mode=pass],[data-mode=online]) .cpu-only{display:none!important}
+body:is([data-mode=pass],[data-mode=online]) #evalbar{visibility:hidden}
+body:is([data-mode=pass],[data-mode=online]) [data-pane=play]:not(.started) :is(.movelist,.copy-row){display:none}
+.mode-opts{margin:2px 0 16px}
+.mode-opts .chip{margin:2px 0 10px}
 body.seated[data-page=play]{--seats:84px}
 body.locked #evalbar{visibility:hidden}
 @media (max-width:699px){
@@ -800,6 +805,8 @@ body.locked #evalbar{visibility:hidden}
 .tc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:6px;margin-bottom:12px}
 .tc-grid button{min-height:40px;padding:6px 8px;font-size:14px}
 .tc-grid button[aria-checked=true]{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent);font-weight:600}
+#onStatus:not(:empty){margin:2px 0 12px}
+@media (max-width:560px){.tc-grid{grid-template-columns:repeat(5,1fr);gap:5px}.tc-grid button{min-height:38px;padding:4px 2px;font-size:13.5px}}
 .on-go{margin:4px 0 6px}
 .on-relays{margin-top:10px}
 .on-relays summary{cursor:pointer;font-size:14px;color:var(--muted)}

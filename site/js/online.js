@@ -9,7 +9,22 @@ const SEEN_FOR = 16000;
 const LOST_AFTER = 20000;
 const GONE_AFTER = 60000;
 const FREE_LAG = 1000;
-const LIVE_KEY = 'retrograde.online.live';
+const LIVE_KEY = 'retrograde.online.live2';
+const TAB_KEY = 'retrograde.online.tab';
+const tabId = (() => {
+  try {
+    let id = sessionStorage.getItem(TAB_KEY);
+    if (!id) { id = Math.random().toString(36).slice(2, 10); sessionStorage.setItem(TAB_KEY, id); }
+    return id;
+  } catch { return Math.random().toString(36).slice(2, 10); }
+})();
+const readLive = () => {
+  try {
+    const all = JSON.parse(localStorage.getItem(LIVE_KEY) || '{}');
+    return all && typeof all === 'object' && !Array.isArray(all) ? all : {};
+  } catch { return {}; }
+};
+const writeLive = (all) => { try { localStorage.setItem(LIVE_KEY, JSON.stringify(all)); } catch {} };
 const PREF_KEY = 'retrograde.online.v1';
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const ONLINE_TCS = TIME_CONTROLS.filter((t) => t.id);
@@ -47,6 +62,7 @@ export function makeOnline(ctx) {
     relay: { open: 0, total: 0 }, seekTimer: 0, tickTimer: 0, gameTimer: 0, pingTimer: 0, sendTimer: 0,
   };
   const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(P)); } catch {} };
+  const ready = () => ['key_public', 'key_sign', 'key_verify', 'key_shared'].every((k) => typeof W[k] === 'function');
   const relayUrls = () => (P.relays?.length ? P.relays : DEFAULT_RELAYS);
   const myLooks = () => ({ w: ctx.myLook('w'), b: ctx.myLook('b') });
   const strangers = { n: 0, t: 0 };
@@ -82,6 +98,7 @@ export function makeOnline(ctx) {
 
   function startSeeking() {
     if (O.phase === 'playing') return;
+    if (!ready()) { renderLobby(); return; }
     ensurePool();
     O.phase = 'seeking';
     O.seek = { id: randomHex(6), since: Date.now() };
@@ -172,6 +189,7 @@ export function makeOnline(ctx) {
     g.lastSeen = Date.now();
     g.heard = true;
     if (g.lost) { g.lost = false; if (!match.state?.over) ctx.toast(`${g.opp.name} is back.`); }
+    if (g.away) { g.away = false; match.render(); }
     if (msg.t === 'ack') { g.out.delete(msg.a); return; }
     if (Number.isInteger(msg.q)) {
       direct(from, { t: 'ack', g: g.id, a: msg.q }).catch(() => {});
@@ -225,6 +243,9 @@ export function makeOnline(ctx) {
     send: (m) => sendGame(m),
     rematch: () => rematch(),
     leave: () => leave(),
+    away: () => !!O.game?.away && !O.game.gone,
+    claim: (kind) => claim(kind),
+    wait: () => { const g = O.game; if (g) { g.away = false; g.lastSeen = Date.now() - LOST_AFTER; } match.render(); },
     canRematch: () => !!O.game && !O.game.gone && !O.game.rematch.me,
     rematchLabel: () => (O.game?.gone ? 'Opponent left' : O.game?.rematch.me ? 'Rematch asked…' : O.game?.rematch.them ? 'Accept rematch' : 'Rematch'),
   };
@@ -308,10 +329,7 @@ export function makeOnline(ctx) {
       return;
     }
     if (quiet > GONE_AFTER) {
-      g.gone = true;
-      const n = S.game?.moves.length || 0;
-      if (n < 2) match.finish('*', `${g.opp.name} didn't come back. Game aborted.`);
-      else match.finish(g.color === 'w' ? '1-0' : '0-1', `${g.opp.name} left the game. You win.`);
+      if (!g.away) { g.away = true; match.render(); }
     } else if (quiet > LOST_AFTER && !g.lost) {
       g.lost = true;
       ctx.toast(`${g.opp.name}'s connection dropped. Waiting for them to come back…`);
@@ -399,7 +417,13 @@ export function makeOnline(ctx) {
     const g = O.game;
     const M = match.state;
     if (!M) return;
-    if (msg.t === 'ping') return;
+    if (msg.t === 'ping') { direct(g.opp.pk, { t: 'pong', g: g.id }).catch(() => {}); return; }
+    if (msg.t === 'pong') return;
+    if (msg.t === 'claim') {
+      if (M.over || !['1-0', '0-1', '1/2-1/2'].includes(msg.r)) return;
+      match.finish(msg.r, msg.r === '1/2-1/2' ? `${g.opp.name} called it a draw while you were away.` : `${g.opp.name} claimed the win while you were away.`);
+      return;
+    }
     if (msg.t === 'move') { adopt(msg); return; }
     if (msg.t === 'sync') { sendGame({ t: 'state', ms: ucis().join(' '), over: M.over ? { r: M.over.result } : null }); return; }
     if (msg.t === 'state') {
@@ -436,6 +460,23 @@ export function makeOnline(ctx) {
     if (match.remote(msg) === false) sendGame({ t: 'no', of: msg.t, ply: msg.ply });
   }
 
+  function claim(kind) {
+    const g = O.game;
+    const M = match.state;
+    if (!g || !M || M.over || !g.away) return;
+    const r = kind === 'draw' ? '1/2-1/2' : g.color === 'w' ? '1-0' : '0-1';
+    sendGame({ t: 'claim', r });
+    match.finish(r, kind === 'draw' ? `Drawn: ${g.opp.name} left the game.` : `${g.opp.name} left the game. You win.`);
+  }
+
+  function wake() {
+    const g = O.game;
+    O.pool?.wake?.();
+    if (g && !match.state?.over && Date.now() - (g.woke || 0) > 3000) { g.woke = Date.now(); sendGame({ t: 'sync' }); }
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+  window.addEventListener('online', wake);
+
   function rematch() {
     const g = O.game;
     if (!g || g.gone || !match.state?.over) return;
@@ -459,8 +500,9 @@ export function makeOnline(ctx) {
     clearInterval(O.sendTimer);
     O.game = null;
     O.phase = 'idle';
-    try { localStorage.removeItem(LIVE_KEY); } catch {}
+    dropLive(tabId);
     match.end();
+    ctx.resetBoard?.();
     ctx.board.setLooks(null);
     ctx.render();
     if (seek) startSeeking(); else renderLobby();
@@ -471,40 +513,47 @@ export function makeOnline(ctx) {
     renderLobby();
   }
 
+  function dropLive(id) {
+    const all = readLive();
+    if (id in all) { delete all[id]; writeLive(all); }
+  }
+
   function persist() {
     const g = O.game;
     const M = match.state;
     if (!g || !M) return;
-    try {
-      localStorage.setItem(LIVE_KEY, JSON.stringify({
-        v: 1, sk: O.keys.sk, id: g.id, opp: g.opp, color: g.color, tc: g.tc, q: g.q, seen: [...g.seenQ].slice(-300), started: g.started, e: g.e, tb: g.tb, quota: g.quota,
-        ms: ucis(), clocks: M.tc ? { w: match.remaining('w'), b: match.remaining('b'), run: M.clock.run, at: Date.now() } : null,
-        over: M.over ? M.over.text : null, at: Date.now(), name: P.name,
-      }));
-    } catch {}
+    const all = readLive();
+    for (const [k, r] of Object.entries(all)) if (!r || Date.now() - r.at > GONE_AFTER * 3) delete all[k];
+    all[tabId] = {
+      v: 1, sk: O.keys.sk, id: g.id, opp: g.opp, color: g.color, tc: g.tc, q: g.q, seen: [...g.seenQ].slice(-300), started: g.started, e: g.e, tb: g.tb, quota: g.quota,
+      ms: ucis(), clocks: M.tc ? { w: match.remaining('w'), b: match.remaining('b'), run: M.clock.run, at: Date.now() } : null,
+      over: M.over ? M.over.text : null, at: Date.now(), name: P.name,
+    };
+    writeLive(all);
   }
 
   function savedGame() {
-    try {
-      const r = JSON.parse(localStorage.getItem(LIVE_KEY) || 'null');
-      if (!r || r.v !== 1 || r.over || Date.now() - r.at > GONE_AFTER * 2) return null;
-      return r;
-    } catch {
-      return null;
-    }
+    const all = readLive();
+    const usable = (r) => r && r.v === 1 && !r.over && Date.now() - r.at < GONE_AFTER * 2;
+    if (usable(all[tabId])) return { ...all[tabId], key: tabId };
+    const others = Object.entries(all).filter(([k, r]) => k !== tabId && usable(r) && Date.now() - r.at > 15000).sort((a, b) => b[1].at - a[1].at);
+    return others.length ? { ...others[0][1], key: others[0][0] } : null;
   }
 
   function rejoin() {
     const r = savedGame();
     if (!r) { renderLobby(); return; }
+    const all = readLive();
+    delete all[r.key];
+    writeLive(all);
     ensurePool({ sk: r.sk, pk: W.key_public(r.sk) });
     startGame(r.opp, r.id, r.color, r.tc, { moves: moveList((r.ms || []).join(' ')) || [], clocks: r.clocks, resume: { q: r.q, seen: r.seen, started: r.started, e: r.e, tb: r.tb, quota: r.quota } });
   }
 
   function forget() {
     const r = savedGame();
-    try { localStorage.removeItem(LIVE_KEY); } catch {}
     if (r) {
+      dropLive(r.key);
       ensurePool({ sk: r.sk, pk: W.key_public(r.sk) });
       direct(r.opp.pk, { t: 'bye', g: r.id }).catch(() => {});
     }
@@ -517,14 +566,15 @@ export function makeOnline(ctx) {
     if (!box || built) return;
     built = true;
     box.innerHTML = `
+      <p class="msg bad" id="onBroken" hidden>Online play can't start on this copy of the site: its WebAssembly file was built from out-of-date sources and has no key functions. Rebuild it from the complete source, including crates/web/src/keys.rs.</p>
       <div id="onRejoin" class="match-ask" hidden></div>
       <label class="field" for="onName">Your name for this browser
         <input type="text" id="onName" maxlength="20" autocomplete="nickname" spellcheck="false">
       </label>
-      <p class="look-label" id="onTcLabel">Time control</p>
-      <div class="tc-grid" id="onTc" role="radiogroup" aria-labelledby="onTcLabel">${[{ id: 'any', label: 'Any' }, ...ONLINE_TCS].map((t) => `<button type="button" role="radio" data-tc="${t.id}" aria-checked="false">${t.label}</button>`).join('')}</div>
       <div class="row on-go"><button class="primary" id="onFind">Find an opponent</button><button id="onStop" hidden>Stop looking</button></div>
       <p class="msg" id="onStatus" aria-live="polite"></p>
+      <p class="look-label" id="onTcLabel">Time control</p>
+      <div class="tc-grid" id="onTc" role="radiogroup" aria-labelledby="onTcLabel">${[{ id: 'any', label: 'Any' }, ...ONLINE_TCS].map((t) => `<button type="button" role="radio" data-tc="${t.id}" aria-checked="false">${t.label}</button>`).join('')}</div>
       <p class="field-note">Moves go through public relays, never straight between you, so your opponent can't see your IP address, and they're encrypted end to end. No account and no rating. Your opponent sees your name and your piece style.</p>
       <details class="on-relays"><summary>Relays <span class="muted small" id="onRelayState"></span></summary>
         <label class="field" for="onRelayList">One relay address per line (wss://…)
@@ -597,6 +647,8 @@ export function makeOnline(ctx) {
     if (!box) return;
     for (const b of box.querySelectorAll('#onTc [data-tc]')) { const on = b.dataset.tc === P.tc; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; }
     const seeking = O.phase === 'seeking';
+    $('onBroken').hidden = ready();
+    $('onFind').disabled = !ready();
     $('onFind').hidden = seeking || O.phase === 'playing';
     $('onStop').hidden = !seeking;
     const st = $('onStatus');

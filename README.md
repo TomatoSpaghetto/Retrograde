@@ -2,9 +2,9 @@
 
 A chess web app, written in Rust (compiled to WebAssembly) with a thin HTML/JS front end.
 
-The tab row has **Set up** and **Play**, then three menus: **Games** (Review, Review many games, My games,
-Progress), **Train** (today's plan, lessons and drills; Puzzles) and **Search** (How did we get here?, A → B).
-The menus open on click, tap or the arrow keys, and close with Escape.
+The tab row has **Set up**, then four menus: **Play** (Play the computer, Pass and play, Online), **Games**
+(Review, Review many games, My games, Progress), **Train** (today's plan, lessons and drills; Puzzles) and
+**Search** (How did we get here?, A → B). The menus open on click, tap or the arrow keys, and close with Escape.
 
 Layout:
 - **Desktop:** the header, the board and the controls under it stay on screen, and the side panel scrolls on its
@@ -31,14 +31,17 @@ Layout:
 
 - **Set up a position** from a screenshot (chess.com, lichess, other sites, books), a photo of a real board (beta), a move list / PGN / FEN (read leniently, see *Pasting moves* below), by placing pieces on an editor board, or by **importing a game**: paste a chess.com or lichess game link (or a lichess study), or type a chess.com username to pick one of their recent games.
 - **Play on** from that position against Stockfish 19 (beginner levels, Elo 1400 to 3000, or full strength with the thinking time you choose), against **Maia**, a human-like bot that plays the moves lichess players rated 1100 to 1900 really play, or both sides yourself, with an eval bar, best-move arrow, up to five engine lines searched as deep as you like, hints, and lichess's cloud analysis and endgame tablebases. **Coach me** turns on a coach that works like the review, move by move as you play: while you think it looks at the position and lists what matters (the opponent's threat, a loose piece on either side, "there's a way to win material here", a king that's exposed), with *Which piece?* to mark the piece to move and *Show the best lines* to see Stockfish's three best moves told in words. When you move, it labels the move with the same types as the review (best, great, brilliant, mistake…), says what it does and shows what Stockfish expects next; before a mistake is played it stops you, explains the problem with the opponent's best reply and the better move, and lets you take it back. It also explains each of the opponent's moves, says when one was a slip you can punish, and warns you of what it threatens. Every line it shows can be stepped through on the board. **Show threats** says what the opponent would do if it were their move again. Above the moves, the name of the opening (and variation) you're in updates with every move, and a checkmate is named by its pattern.
-- **Two players on one device** (pass and play): every kind of help is switched off so the game is fair (eval bar,
-  best-move arrow, engine lines, hints, the coach, threats, opening names, cloud analysis); only the dots that show
-  where a piece can go stay. A chess clock (none, or 1 to 60 minutes with or without an increment) starts after
+- **Pass and play** (Play → Pass and play), two players on one device: every kind of help is switched off so the
+  game is fair (eval bar, best-move arrow, engine lines, hints, the coach, threats, opening names, cloud analysis);
+  only the dots that show where a piece can go stay. The page shows only what the game needs, and opening it puts
+  the board back to the starting position (a game against the computer is kept, and comes back when you return to
+  Play the computer). A chess clock (none, or 1 to 60 minutes with or without an increment) starts after
   White's first move and stops at the end of the game; running out of time against a side that can't checkmate is
   a draw. The board can turn to face whoever's move it is, a takeback or a draw needs the other player to agree,
-  **Pause** stops the clock, and **Resign** asks which side is resigning. Changing the opponent mid-game is
-  blocked until the game is finished or resigned.
-- **Online**: play someone else who's looking for a game, with nothing to sign up for and no rating. Pick a name
+  **Pause** stops the clock, and **Resign** asks which side is resigning. Switching to another kind of game
+  mid-game is refused until the game is finished or resigned.
+- **Online** (Play → Online, which also starts from the starting position): play someone else who's looking for
+  a game, with nothing to sign up for and no rating. Pick a name
   (kept in this browser) and a time control (or *Any*), press **Find an opponent**, and the first player looking
   for the same time control is paired with you and colours are drawn at random. Help is switched off as in pass
   and play. You can ask to take back, offer a draw (the offer stays open until your opponent moves), resign, abort
@@ -291,8 +294,12 @@ between anyone connected to them. Nothing needs an account or costs anything, an
   relays too needs a VPN or Tor of their own.
 - Each message goes to eight relays at once and is resent until the other side confirms it, so a relay that's
   down or drops messages doesn't stop the game (the tests play through a relay that drops a third of them).
-  A player whose messages stop for 20 seconds is shown as disconnected, and after 60 seconds the game ends:
-  aborted before the second move, otherwise won by the one still there.
+  A player whose messages stop for 20 seconds is shown as disconnected. After a minute the other player is asked
+  whether to claim the win, call it a draw or keep waiting (before the second move: abort or keep waiting); the
+  game never ends on its own, and a player who comes back sees what was decided. Each side answers the other's
+  keep-alive messages as they arrive, so a game in a background tab, whose timers the browser slows to once a
+  minute, still counts as connected, and a page that becomes visible again reconnects and catches up at once.
+  Two tabs of the same browser can play each other, and each keeps its own game for rejoining after a reload.
 - **Fairness**: each side checks every move it receives for legality and that it's the sender's turn, and
   accepts only one new move at a time, so a modified page can't make illegal moves or moves for the other side.
   A takeback that crosses a move in transit comes out the same on both screens. Each player's own page keeps
@@ -322,6 +329,13 @@ on every push to `main`, so you never commit build output.
    ```
    (GitHub Desktop works too: *Add local repository* → publish.)
 3. On GitHub: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+   **Every folder has to be there**, not just `site/`: the workflow builds the WebAssembly from `crates/`, so an
+   upload that leaves out `crates/web/src` (or any of its files) deploys an old build. GitHub's *Add files via
+   upload* takes at most 100 files at a time and skips dot-folders like `.github`, so git or GitHub Desktop is the
+   safer way; if you upload in the browser, do it a folder at a time and check that `crates/web/src` lists
+   `keys.rs`, `lib.rs` and `reader.rs`. `build.sh` checks that the WebAssembly has every function the site calls
+   (`tools/check-wasm.mjs`), so a build from out-of-date Rust files fails with a list of what's missing instead of
+   going live broken.
 4. Open the **Actions** tab. The first run takes a few minutes (later ones are faster thanks to the cache).
    The site comes to about 210 MB, nearly all of it the full Stockfish builds (Pages allows 1 GB; each visitor
    who picks the full network downloads 95 MB once, and Pages has a soft limit of 100 GB of traffic a month).
@@ -516,7 +530,8 @@ Tests:
 (cd tests/ui && node many.mjs)                     # Review many games from a zip, and the tab menus (about 40 s)
 (cd tests/ui && node mobile.mjs)                   # a phone: memory, stalled downloads, hangs, the nav bar (about 60 s)
 (cd tests/ui && node names.mjs)                    # checkmate patterns and opening names, no browser (0.2 s)
-(cd tests/ui && node duel.mjs)                     # pass and play, and online games through local test relays (about 70 s)
+(cd tests/ui && node duel.mjs)                     # the Play menu, pass and play, and online games through local test relays (about 80 s)
+(cd tests/ui && node duel.mjs live)                # an online game through the real public relays (needs the internet)
 (cd tests/ui && node run-all.mjs)                  # all of the above, three at a time, failures rerun on their own
 (cd tests/search && node bench.mjs --time 60)      # search quality on world-championship and TCEC positions
 ```
@@ -571,16 +586,22 @@ download leads to the lite network with a note within a minute and that the next
 that reviews finish through the hangs, and that the last control of every tab, and the practice button after
 "I was White", clears the bottom navigation bar, also with large text.
 
-`duel.mjs` tests pass and play (the clock, the board turning, takebacks and draws by agreement, resigning, help
+`duel.mjs` tests the Play menu (its three pages, each opening on the starting position with only its own
+controls and no engine running, the game against the computer coming back afterwards, and switching mid-game
+refused), pass and play (the clock, the board turning, takebacks and draws by agreement, resigning, help
 locked, running out of time, against a lone king too, pause, checkmate) and online play between two browsers with
 their own storage, each scenario on its own local relay (`relay.mjs`, which checks every signature with its own
 BIP-340 code and can drop, delay or hold messages): pairing, both players' names and piece styles, each keeping
 their own board, clocks agreeing on both screens, a takeback, a move sent while every connection was cut, a
 declined draw, resigning, a rematch with colours swapped, rejoining after a reload, an illegal move and a move
 list that plays for both sides (both ignored), a takeback accepted while the other player's next move was in
-transit, a draw offer accepted after a move, leaving after the game, aborting, running out of time, and eight
-moves through a relay that drops 35% of messages with a second relay that's down. `node relay.mjs 8799` runs the
-relay on its own for trying the app by hand (put `ws://localhost:8799` in the relay list).
+transit, a draw offer accepted after a move, leaving after the game, aborting, running out of time, a silent
+opponent (keep-alives still answered by a page whose timers have stopped; the claim-the-win prompt, and the other
+side told when it comes back), two tabs of one browser playing each other with one reloaded mid-game, and eight
+moves through a relay that drops 35% of messages with a second relay that's down. `node duel.mjs live` (not part
+of the normal run) plays a game between two browsers through the real public relays: pairing, moves, a takeback,
+the clocks and resigning. `node relay.mjs 8799` runs the relay on its own for trying the app by hand (put
+`ws://localhost:8799` in the relay list).
 
 `smoke.mjs` also checks the board itself: the promotion picker closes on Escape, on a tap outside the board and
 when the position changes, and works from the keyboard; a cancelled touch drag makes no move; and a second finger

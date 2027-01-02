@@ -161,6 +161,14 @@ export function makePool({ W, urls, onEvent, onStatus = () => {}, WS = globalThi
       if (!subs.delete(id)) return;
       for (const r of relays.values()) send(r, ['CLOSE', id]);
     },
+    wake() {
+      for (const r of relays.values()) {
+        if (r.open || r.ws || closed) continue;
+        clearTimeout(r.retry);
+        r.backoff = 1000;
+        connect(r);
+      }
+    },
     publish(ev) {
       let n = 0;
       seen.set(ev.id, Date.now());

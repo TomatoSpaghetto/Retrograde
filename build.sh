@@ -11,6 +11,7 @@ cargo build --release --target wasm32-unknown-unknown \
 wasm-bindgen --target web --no-typescript --out-dir site/pkg \
   crates/web/target/wasm32-unknown-unknown/release/web.wasm
 if command -v node >/dev/null; then node tools/strip-comments.mjs site/pkg/web.js; fi
+if [[ "${1:-}" != "--lite" ]] && command -v node >/dev/null; then node tools/check-wasm.mjs; fi
 
 if command -v wasm-opt >/dev/null; then
   wasm-opt -O3 \

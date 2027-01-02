@@ -47,6 +47,10 @@ let board;
 let match = null;
 let online = null;
 const locked = () => !!match?.locked();
+const PLAY_PAGES = { play: 'computer', pass: 'pass', online: 'online' };
+const modeOf = (opp) => (opp === 'pass' || opp === 'online' ? opp : 'computer');
+const pageOf = (mode) => (mode === 'computer' ? 'play' : mode);
+const helpOff = () => locked() || modeOf(S.opp) !== 'computer';
 const playProfile = () => { const s = engineSettings(); return { net: s.net, threads: s.threads, hash: s.hash }; };
 const searchProfile = () => ({ net: engineSettings().searchNet, threads: 1, hash: 16 });
 const bot = new Engine('bot', playProfile, { priority: 3 });
@@ -55,7 +59,7 @@ const evalCache = new EvalCache(gradeNodes());
 const grader = new Grader(evalCache, searchProfile);
 
 const S = {
-  tab: 'setup', setupSub: 'shot', src: 'screenshot',
+  tab: 'setup', page: 'setup', cpu: null, cpuOpp: 'engine', setupSub: 'shot', src: 'screenshot',
   setupFen: START,
   edit: { stm: 'w', castle: { K: true, Q: true, k: true, q: true }, ep: '-' },
   loaded: null,
@@ -199,20 +203,59 @@ function setSeg(segId, attr, value) {
   for (const b of $$(`#${segId} button`)) b.setAttribute(name, String(b.dataset[attr] === value));
 }
 
-const TABS = ['setup', 'play', 'review', 'many', 'games', 'puzzles', 'lessons', 'progress', 'trace', 'path'];
+const TABS = ['setup', 'play', 'pass', 'online', 'review', 'many', 'games', 'puzzles', 'lessons', 'progress', 'trace', 'path'];
 const OWN_ORIENT = new Set(['review', 'many', 'games', 'puzzles', 'lessons']);
 const orientationFor = (t) => (OWN_ORIENT.has(t) ? S.orient[t] || S.orientation : S.orientation);
 let review = null, trainer = null, lessons = null, progress = null, coach = null, library = null, many = null;
 
+function enterPlayMode(mode) {
+  const cur = modeOf(S.opp);
+  if (S.duel && !S.duel.over && S.duel.kind !== mode) {
+    toast('Finish or resign the game first.');
+    return pageOf(S.duel.kind);
+  }
+  if (mode === cur) return pageOf(mode);
+  if (cur === 'online') { if (S.duel) online.leave({ seek: false }); else online.stop(); }
+  else if (S.duel) match.end();
+  S.playGen++;
+  bot.stop();
+  S.thinking = false;
+  S.hint = null;
+  if (cur === 'computer') {
+    S.cpu = { game: S.game, orientation: S.orientation };
+    S.cpuOpp = S.opp;
+  }
+  if (mode === 'computer') {
+    const saved = S.cpu;
+    S.cpu = null;
+    S.opp = S.cpuOpp || 'engine';
+    S.game = saved?.game || null;
+    if (saved) S.orientation = saved.orientation;
+  } else {
+    S.opp = mode;
+    newGame(START);
+    S.orientation = 'white';
+  }
+  setSeg('oppSeg', 'opp', S.opp);
+  syncOpponent();
+  snapshot();
+  return pageOf(mode);
+}
+
 function setTab(t, { push = true } = {}) {
   if (!TABS.includes(t)) t = 'setup';
-  if (S.tab === 'puzzles' && t !== 'puzzles') trainer?.onHide();
-  S.tab = t;
-  document.body.dataset.page = t;
+  if (PLAY_PAGES[t]) t = enterPlayMode(PLAY_PAGES[t]);
+  const pane = PLAY_PAGES[t] ? 'play' : t;
+  if (S.tab === 'puzzles' && pane !== 'puzzles') trainer?.onHide();
+  S.tab = pane;
+  S.page = t;
+  document.body.dataset.page = pane;
+  document.body.dataset.mode = PLAY_PAGES[t] || '';
   closeStage();
   markTabs(t);
-  for (const p of $$('[data-pane]')) p.hidden = p.dataset.pane !== t;
+  for (const p of $$('[data-pane]')) p.hidden = p.dataset.pane !== pane;
   if (push && location.hash !== '#' + t) history.replaceState(null, '', '#' + t);
+  t = pane;
   if (t === 'play' && !S.game) newGame();
   if (t === 'trace' || t === 'path') loadBook();
   if (t === 'trace') renderTraceTarget();
@@ -250,7 +293,7 @@ function openMenu(g, focus = null) {
   menu.hidden = false;
   g.querySelector('.tab-menu-btn').setAttribute('aria-expanded', 'true');
   const items = [...menu.querySelectorAll('[role=menuitem]')];
-  const at = focus === 'last' ? items.length - 1 : focus === 'current' ? Math.max(0, items.findIndex((x) => x.dataset.tab === S.tab)) : 0;
+  const at = focus === 'last' ? items.length - 1 : focus === 'current' ? Math.max(0, items.findIndex((x) => x.dataset.tab === S.page)) : 0;
   if (focus) items[at]?.focus({ preventScroll: true });
 }
 
@@ -905,6 +948,7 @@ function gameOver(fen) {
 }
 
 function renderPlay() {
+  syncModeBoxes();
   const pane = $('playSetup').closest('[data-pane]');
   if (!S.game) {
     board.mode = 'view';
@@ -953,9 +997,10 @@ function renderPlay() {
     return;
   }
   board.setFen(fen, { lastMove: last ? [last.slice(0, 2), last.slice(2, 4)] : null, check: inf.check });
-  const both = S.opp === 'none' || S.opp === 'pass';
+  const both = S.opp === 'none';
+  const lobby = !S.duel && modeOf(S.opp) !== 'computer';
   const userTurn = S.duel ? match.canMove(inf.turn) : both || inf.turn === S.userColor;
-  const canNow = S.duel ? userTurn && !over : !over && !S.thinking && userTurn && S.opp !== 'online';
+  const canNow = S.duel ? userTurn && !over : !over && !S.thinking && userTurn && !lobby;
   board.setLegal(canNow ? { color: S.duel ? inf.turn : both ? 'both' : S.userColor, dests: destsOf(inf), onMove: userMove } : null);
   const arrows = [];
   if (live) {
@@ -985,7 +1030,9 @@ function renderPlay() {
   $('navs').hidden = false;
   match?.render();
   let status;
-  if (over) status = over;
+  if (lobby && S.opp === 'pass') status = 'Set the clock, then start the game.';
+  else if (lobby) status = online?.phase === 'seeking' ? 'Looking for an opponent…' : 'Find an opponent to start a game.';
+  else if (over) status = over;
   else if (S.thinking) status = S.opp === 'maia' ? `Maia ${S.maiaElo} is thinking…` : 'Stockfish is thinking…';
   else if (vsBot()) status = inf.turn === S.userColor ? 'Your move' : `${turnName(inf.turn)} to move`;
   else status = `${turnName(inf.turn)} to move`;
@@ -1006,7 +1053,7 @@ function renderPlay() {
 }
 
 function userMove(u) {
-  if (S.coachOn && !locked() && !S.duel) { coachMove(u); return; }
+  if (S.coachOn && !helpOff() && !S.duel) { coachMove(u); return; }
   commitUserMove(u);
 }
 
@@ -1099,7 +1146,7 @@ function coachOpponentMoved(fenBefore, u, fenAfter) {
 
 async function updateThreat() {
   const note = $('threatNote');
-  const on = S.threatOn && S.tab === 'play' && S.game && !(S.replay && S.replay.owner === 'play') && !locked();
+  const on = S.threatOn && S.tab === 'play' && S.game && !(S.replay && S.replay.owner === 'play') && !helpOff();
   if (!on) { note.hidden = true; S.threat = null; return; }
   const fen = gameFen();
   const inf = info(fen);
@@ -1224,7 +1271,7 @@ function takeback() {
 }
 
 async function hint() {
-  if (!S.game || locked()) return;
+  if (!S.game || helpOff()) return;
   const fen = gameFen();
   const show = (u) => {
     const mv = info(fen).legal.find((m) => m.u === u);
@@ -1247,7 +1294,7 @@ async function hint() {
 }
 
 function analyze() {
-  const want = S.tab === 'play' && S.game && (S.evalOn || S.arrowOn || S.linesOn) && !(S.replay && S.replay.owner === 'play') && !locked();
+  const want = S.tab === 'play' && S.game && (S.evalOn || S.arrowOn || S.linesOn) && !(S.replay && S.replay.owner === 'play') && !helpOff();
   $('engineLines').hidden = !(S.tab === 'play' && S.linesOn);
   if (!want) { analyst.stop(); updateEvalBar(); renderEngineInfo(); renderCloud(); return; }
   const fen = gameFen();
@@ -1307,7 +1354,7 @@ function updateEvalBar() {
   if (S.replay && S.replay.owner === S.tab) {
     const g = findGame(S.replay);
     ev = g?.grade?.evals?.[S.replay.ply] || null;
-  } else if (S.tab === 'play' && S.game && S.evalOn && !locked() && S.analysis?.fen === gameFen()) ev = bestPlayEval().ev;
+  } else if (S.tab === 'play' && S.game && S.evalOn && !helpOff() && S.analysis?.fen === gameFen()) ev = bestPlayEval().ev;
   else if (S.tab === 'review') ev = review?.currentEval() || null;
   bar.classList.toggle('off', !ev);
   const orientation = orientationFor(S.tab);
@@ -1340,7 +1387,7 @@ const short = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + 'G' : n >= 1e6 ? (n / 1e
 
 function renderEngineInfo() {
   const el = $('engineInfo');
-  const on = S.tab === 'play' && S.game && (S.evalOn || S.arrowOn || S.linesOn) && S.analysis && !locked();
+  const on = S.tab === 'play' && S.game && (S.evalOn || S.arrowOn || S.linesOn) && S.analysis && !helpOff();
   if (!on) { el.textContent = ''; return; }
   const b = analyst.build;
   const inf = S.analysis.info;
@@ -1378,7 +1425,7 @@ async function lookupCloud(fen) {
 function renderCloud() {
   const box = $('cloudBox');
   const c = S.cloud;
-  const show = S.tab === 'play' && S.game && c && c.fen === gameFen() && (S.evalOn || S.arrowOn || S.linesOn) && !locked();
+  const show = S.tab === 'play' && S.game && c && c.fen === gameFen() && (S.evalOn || S.arrowOn || S.linesOn) && !helpOff();
   box.hidden = !show;
   if (!show) { box.innerHTML = ''; return; }
   if (c.tb) {
@@ -1397,10 +1444,15 @@ function renderCloud() {
   box.innerHTML = `<h4>Lichess cloud analysis · depth ${esc(ce.depth)}${ce.knodes ? ' · ' + short(ce.knodes * 1000) + ' nodes' : ''}</h4><div class="lines">${rows}</div>`;
 }
 
+function syncModeBoxes() {
+  $('passOpts').hidden = S.opp !== 'pass' || !!S.duel;
+  $('onlineOpts').hidden = S.opp !== 'online' || !!S.duel;
+  $('playTitle').textContent = S.opp === 'pass' ? 'Pass and play' : S.opp === 'online' ? 'Online' : 'Play the computer';
+}
+
 function syncOpponent() {
   $('engineOpts').hidden = !vsBot();
-  $('passOpts').hidden = S.opp !== 'pass';
-  $('onlineOpts').hidden = S.opp !== 'online';
+  syncModeBoxes();
   if (S.opp === 'online') online?.render();
   const maia = S.opp === 'maia';
   $('sfOpts').hidden = maia;
@@ -1413,9 +1465,7 @@ function syncPlaySummary() {
   const you = `you're ${S.userColor === 'b' ? 'Black' : 'White'}`;
   const lv = LEVELS[S.level] || LEVELS[3];
   const pace = S.think && !lv.fixed ? ` · ${S.think / 1000} s a move` : '';
-  $('playSummary').textContent = S.opp === 'pass' ? `Two players on this device · ${tcLabel(parseTc(S.passClock))}`
-    : S.opp === 'online' ? 'Online'
-    : S.opp === 'none' ? 'Both sides yourself'
+  $('playSummary').textContent = S.opp === 'none' ? 'Both sides yourself'
     : S.opp === 'maia' ? `Human-like ${S.maiaElo} · ${you}`
       : `${lv.full ? 'Stockfish at full strength' : `Stockfish ${lv.label}`} · ${you}${pace}`;
 }
@@ -2026,12 +2076,7 @@ function onResultsClick(owner, e) {
   } else if (act.dataset.act === 'play') {
     S.replay = null;
     const moves = g.uci.map((u, i) => ({ u, s: g.san[i], fen: g.fens[i] }));
-    S.opp = 'none';
-    setSeg('oppSeg', 'opp', 'none');
-    $('engineOpts').hidden = true;
-    syncOpponent();
-    newGame(run.start, moves);
-    setTab('play');
+    playFrom(run.start, moves, { both: true });
   }
 }
 
@@ -2113,13 +2158,18 @@ function nav(where) {
 
 function snapshotState() {
   return {
-    tab: S.tab, setupSub: S.setupSub, src: S.src, setupFen: S.setupFen, orientation: S.orientation,
-    game: S.game ? { start: S.game.start, moves: S.game.moves, ply: S.game.ply } : null,
-    opp: S.opp, userColor: S.userColor, level: S.level, levels: 2, think: S.think, evalOn: S.evalOn, arrowOn: S.arrowOn, linesOn: S.linesOn,
+    tab: S.tab, setupSub: S.setupSub, src: S.src, setupFen: S.setupFen,
+    orientation: modeOf(S.opp) === 'computer' ? S.orientation : S.cpu?.orientation || 'white',
+    game: cpuGame() ? { start: cpuGame().start, moves: cpuGame().moves, ply: cpuGame().ply } : null,
+    opp: modeOf(S.opp) === 'computer' ? S.opp : S.cpuOpp || 'engine', userColor: S.userColor, level: S.level, levels: 2, think: S.think, evalOn: S.evalOn, arrowOn: S.arrowOn, linesOn: S.linesOn,
     threatOn: S.threatOn, coachOn: S.coachOn, maiaElo: S.maiaElo, passClock: S.passClock, passFlip: S.passFlip,
     A: S.A, B: S.B, side: S.side, match: S.match, ignoreStm: S.ignoreStm, traceMode: S.traceMode, pathMode: S.pathMode,
     movesText: keptMovesText(), loadedMeta: S.loaded?.meta || null, gameAt: S.gameAt || 0, loadedAt: S.loadedAt || 0,
   };
+}
+
+function cpuGame() {
+  return modeOf(S.opp) === 'computer' ? S.game : S.cpu?.game || null;
 }
 
 function keptMovesText() {
@@ -2146,11 +2196,12 @@ function rememberName(name) {
 }
 
 function playFrom(start, moves, { both = false } = {}) {
+  setTab('play');
+  if (S.duel) return;
   const fen = moves.length ? moves[moves.length - 1].fen : start;
-  if (both) { S.opp = 'none'; setSeg('oppSeg', 'opp', 'none'); $('engineOpts').hidden = true; }
+  if (both) { S.opp = 'none'; S.cpuOpp = 'none'; setSeg('oppSeg', 'opp', 'none'); $('engineOpts').hidden = true; }
   else if (vsBot()) { S.userColor = info(fen).turn === 'b' ? 'b' : 'w'; setSeg('colorSeg', 'color', S.userColor); }
   syncOpponent();
-  setTab('play');
   newGame(start, moves);
   if (!vsBot()) S.orientation = info(fen).turn === 'b' ? 'black' : 'white';
   render();
@@ -2298,11 +2349,9 @@ function bindUi() {
   $('oppSeg').addEventListener('click', (e) => {
     const b = e.target.closest('[data-opp]');
     if (!b) return;
-    if (locked()) { toast('Finish or resign the game first.'); return; }
-    if (S.duel?.kind === 'online') online.leave({ seek: false });
-    else if (S.duel) match.end();
-    if (b.dataset.opp !== 'online') online.stop();
+    if (modeOf(S.opp) !== 'computer') return;
     S.opp = b.dataset.opp;
+    S.cpuOpp = S.opp;
     setSeg('oppSeg', 'opp', S.opp);
     $('engineOpts').hidden = !vsBot();
     syncOpponent();
@@ -2315,8 +2364,8 @@ function bindUi() {
   $('passClock').addEventListener('change', (e) => { S.passClock = e.target.value; syncPlaySummary(); snapshot(); });
   $('passFlip').addEventListener('change', (e) => { S.passFlip = e.target.checked; snapshot(); });
   $('passStart').addEventListener('click', () => {
-    if (locked()) return;
-    if (match.start({ kind: 'pass', tc: parseTc(S.passClock), flip: S.passFlip })) $('playSetup').open = false;
+    if (locked() || S.opp !== 'pass') return;
+    match.start({ kind: 'pass', tc: parseTc(S.passClock), flip: S.passFlip, start: START });
   });
   $('colorSeg').addEventListener('click', (e) => {
     const b = e.target.closest('[data-color]');
@@ -2472,7 +2521,7 @@ function restore(st) {
   try {
     Object.assign(S, {
       setupSub: st.setupSub || 'shot', src: st.src || 'screenshot', orientation: st.orientation || 'white',
-      opp: st.opp || 'engine', userColor: st.userColor || 'w',
+      opp: ['engine', 'maia', 'none'].includes(st.opp) ? st.opp : 'engine', userColor: st.userColor || 'w',
       level: st.levels === 2 ? Math.max(0, Math.min(LEVELS.length - 1, st.level ?? 3)) : [0, 1, 2, 3, 4, 6, 8, 12][st.level ?? 3] ?? 3,
       think: THINK_TIMES.includes(st.think) ? st.think : 0,
       evalOn: st.evalOn ?? true, arrowOn: !!st.arrowOn, linesOn: !!st.linesOn, threatOn: !!st.threatOn, coachOn: !!st.coachOn,
@@ -2481,6 +2530,7 @@ function restore(st) {
       traceMode: st.traceMode || 'both', pathMode: st.pathMode || 'both',
       passClock: typeof st.passClock === 'string' ? st.passClock : '300+0', passFlip: st.passFlip ?? true,
     });
+    S.cpuOpp = S.opp;
     if (st.setupFen && info(st.setupFen).ok) setSetupFen(st.setupFen);
     if (st.game && info(st.game.start).ok) S.game = st.game;
     if (st.movesText) { $('movesText').value = st.movesText; restoreLoaded(st.movesText, st.loadedMeta); }
@@ -2519,6 +2569,7 @@ async function start() {
   match = makeMatch({
     S, $, info, gameFen, lastFen, gameOverText: gameOver, newGame, render, afterMove, toast,
     onEnd: () => board.setLooks(null),
+    onDone: () => { if (S.opp === 'pass') { newGame(START); S.orientation = 'white'; } },
     undo: (n) => { S.game.moves.length = Math.max(0, S.game.moves.length - n); S.game.ply = S.game.moves.length; S.gameAt = Date.now(); },
     onLock: (on) => { if (on) { analyst.stop(); S.hint = null; S.coach = null; coach?.reset(); } },
     onOver: () => { $('playMsg').className = 'msg'; $('playMsg').textContent = ''; online?.onOver(); },
@@ -2528,7 +2579,8 @@ async function start() {
     replayMoves: (start, ucis) => replay(start, ucis).map((m) => ({ u: m.u, s: m.s, fen: m.fen })),
     applyRemote: applyRemoteMove,
     turn: () => info(lastFen()).turn,
-    showPlay: () => { if (S.tab !== 'play') setTab('play'); },
+    showPlay: () => { if (S.page !== 'online') setTab('online'); },
+    resetBoard: () => { newGame(START); S.orientation = 'white'; },
   });
   S.onMoved = (u, mover) => { if (S.duel?.kind === 'online') online.localMove(u, mover); };
   loadOpeningNames().then((names) => { S.openingNames = names; if (S.tab === 'play') renderPlay(); });

@@ -1,6 +1,3 @@
-//! The read pipeline: crops → features → classifier → learned blend → per-image consistency →
-//! orientation → chess constraints → highlight analysis.
-
 use crate::features::{features, SquareStats};
 use crate::img::{square_crop, Homography};
 use crate::learn::ProtoStore;
@@ -8,7 +5,6 @@ use crate::model::{label_index, model, LABELS, NCLASS};
 use crate::{Alt, Quad, ReadOptions, ReadResult, RgbaImage, Source, SquareRead};
 
 pub(crate) struct Squares {
-    /// image-oriented, index = row*8 + col (row 0 = top of image)
     pub feats: Vec<Vec<f32>>,
     pub stats: Vec<SquareStats>,
 }
@@ -45,7 +41,6 @@ pub(crate) fn quad_ok(img: &RgbaImage, q: &Quad) -> bool {
     if !finite {
         return false;
     }
-    // area must be reasonable
     let c = &q.corners;
     let mut area = 0f32;
     for i in 0..4 {
@@ -124,7 +119,6 @@ pub(crate) fn read(img: &RgbaImage, opts: &ReadOptions) -> Result<ReadResult, St
     };
     let sq = extract(img, &quad).ok_or("The board outline is degenerate.")?;
 
-    // --- classifier
     let mut probs: Vec<Vec<f32>> = Vec::with_capacity(64);
     let mut hidden: Vec<Vec<f32>> = Vec::with_capacity(64);
     for f in &sq.feats {
@@ -133,17 +127,14 @@ pub(crate) fn read(img: &RgbaImage, opts: &ReadOptions) -> Result<ReadResult, St
         hidden.push(h);
     }
 
-    // --- learned prototypes from earlier corrections
     if let Some(l) = &opts.learned {
         if let Some(store) = ProtoStore::from_learned(l) {
             store.blend(opts.source, &hidden, &mut probs);
         }
     }
 
-    // --- per-image consistency: identical-looking occupied squares share evidence
     consistency(&hidden, &mut probs);
 
-    // --- chess constraints independent of orientation: no pawns on image rows 0 / 7
     for c in 0..8 {
         for r in [0usize, 7] {
             let p = &mut probs[r * 8 + c];
@@ -153,13 +144,11 @@ pub(crate) fn read(img: &RgbaImage, opts: &ReadOptions) -> Result<ReadResult, St
         }
     }
 
-    // --- orientation
     let (wab, oconf) = match opts.white_at_bottom {
         Some(v) => (v, 1.0),
         None => orientation(&probs, &sq.stats),
     };
 
-    // --- exactly one king per side, at most 8 pawns per side
     for (k, name) in [('K', "white"), ('k', "black")] {
         let ki = label_index(Some(k));
         let best = (0..64).max_by(|a, b| probs[*a][ki].partial_cmp(&probs[*b][ki]).unwrap()).unwrap();
@@ -197,13 +186,10 @@ pub(crate) fn read(img: &RgbaImage, opts: &ReadOptions) -> Result<ReadResult, St
         }
     }
 
-    // --- labels
     let labels: Vec<usize> = probs.iter().map(|p| argmax(p)).collect();
 
-    // --- highlights → last move and side to move
     let (last_sq, stm) = highlights(&sq.stats, &labels, wab);
 
-    // --- photos are a beta feature
     let photo = opts.source == Source::Photo;
     if photo {
         warnings.push(
@@ -212,7 +198,6 @@ pub(crate) fn read(img: &RgbaImage, opts: &ReadOptions) -> Result<ReadResult, St
         );
     }
 
-    // --- assemble in FEN order
     let mut squares = Vec::with_capacity(64);
     let mut placement = String::new();
     for rank in (1..=8).rev() {
@@ -304,14 +289,9 @@ fn consistency(hidden: &[Vec<f32>], probs: &mut [Vec<f32>]) {
     }
 }
 
-/// Digit ink relative to the mean, for '1'..'8' (averaged over common UI fonts).
 const DIGIT_INK: [f32; 8] = [0.741, 0.974, 1.02, 1.021, 1.055, 1.173, 0.737, 1.278];
 
-/// Coordinate labels: correlate corner ink down an edge column with the digit-ink pattern,
-/// using only squares that look empty (pieces would add ink). Returns a signed correlation
-/// (+ = white at bottom) and whether labels seem present.
 fn label_orientation(stats: &[SquareStats], probs: &[Vec<f32>]) -> (f32, bool) {
-    // white at bottom: rows top..bottom read 8..1
     let mut d = [0f32; 8];
     for r in 0..8 {
         d[r] = DIGIT_INK[7 - r] - DIGIT_INK[r];
@@ -329,7 +309,6 @@ fn label_orientation(stats: &[SquareStats], probs: &[Vec<f32>]) -> (f32, bool) {
             let mean = v.iter().sum::<f32>() / n;
             let minv = v.iter().cloned().fold(f32::MAX, f32::min);
             let maxv = v.iter().cloned().fold(f32::MIN, f32::max);
-            // labels: every empty square in the column has a little ink, none is full
             if mean < 0.03 || minv < 0.01 || maxv > 0.6 {
                 continue;
             }
@@ -340,7 +319,6 @@ fn label_orientation(stats: &[SquareStats], probs: &[Vec<f32>]) -> (f32, bool) {
                 continue;
             }
             let corr: f32 = v.iter().zip(&dd).map(|(x, w)| (x - mean) * (w - md)).sum::<f32>() / (sv * sd);
-            // fewer rows = weaker evidence
             let corr = corr * (rows.len() as f32 / 8.0).sqrt();
             if corr.abs() > best.0.abs() {
                 best = (corr, true);
@@ -350,23 +328,18 @@ fn label_orientation(stats: &[SquareStats], probs: &[Vec<f32>]) -> (f32, bool) {
     best
 }
 
-/// Rough rank priors (own perspective, rank 1..8) for pawns and kings in real games.
 const PAWN_RANK: [f32; 8] = [0.001, 0.45, 0.2, 0.17, 0.11, 0.05, 0.02, 0.001];
 const KING_RANK: [f32; 8] = [0.55, 0.2, 0.1, 0.06, 0.04, 0.025, 0.015, 0.01];
 const PIECE_RANK: [f32; 8] = [0.3, 0.2, 0.17, 0.12, 0.09, 0.06, 0.04, 0.02];
 
-/// Returns (white_at_bottom, confidence).
 fn orientation(probs: &[Vec<f32>], stats: &[SquareStats]) -> (bool, f32) {
-    // log-likelihood ratio of "white at bottom" vs "black at bottom"
     let mut score = 0f32;
     for r in 0..8 {
-        // white's own rank (0-based) for this image row if white is at the bottom; flipped otherwise
         let wr_wab = 7 - r;
         let wr_flip = r;
         for c in 0..8 {
             let p = &probs[r * 8 + c];
             let llr = |prior: &[f32; 8], own_wab: usize, own_flip: usize| (prior[own_wab] / prior[own_flip]).ln();
-            // white pieces: own rank = wr; black pieces: own rank = 7 - wr
             score += p[1] * llr(&PAWN_RANK, wr_wab, wr_flip) + p[7] * llr(&PAWN_RANK, 7 - wr_wab, 7 - wr_flip);
             score += p[6] * llr(&KING_RANK, wr_wab, wr_flip) + p[12] * llr(&KING_RANK, 7 - wr_wab, 7 - wr_flip);
             let wo: f32 = (2..6).map(|k| p[k]).sum();
@@ -375,7 +348,6 @@ fn orientation(probs: &[Vec<f32>], stats: &[SquareStats]) -> (bool, f32) {
         }
     }
     let (lc, present) = label_orientation(stats, probs);
-    // labels, when clearly present, are far more reliable than piece placement
     if present && lc.abs() > 0.4 {
         score += 60.0 * (lc - 0.3 * lc.signum());
     }
@@ -383,13 +355,11 @@ fn orientation(probs: &[Vec<f32>], stats: &[SquareStats]) -> (bool, f32) {
     (score >= 0.0, conf)
 }
 
-/// A check glow shifts the square towards red: red rises relative to both green and blue.
 fn is_red_shift(d: [f32; 3]) -> bool {
     d[0] - d[1] > 0.1 && d[0] - d[2] > 0.05 && d[1] < 0.0
 }
 
 fn highlights(stats: &[SquareStats], labels: &[usize], wab: bool) -> (Vec<String>, Option<char>) {
-    // class medians of ring colour per parity
     let mut med = [[0f32; 3]; 2];
     for par in 0..2 {
         for ch in 0..3 {
@@ -407,14 +377,12 @@ fn highlights(stats: &[SquareStats], labels: &[usize], wab: bool) -> (Vec<String
     let mag: Vec<f32> = dev.iter().map(|d| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()).collect();
     let base = crate::img::median(&mag);
     let thr = (4.0 * base).max(0.06);
-    // highlight candidates: clearly tinted, flat (not hatched / grainy) squares with a coloured shift
     let chroma = |d: [f32; 3]| d[0].max(d[1]).max(d[2]) - d[0].min(d[1]).min(d[2]);
     let mut cand: Vec<usize> = (0..64).filter(|i| mag[*i] > thr && stats[*i].ring_texture < 0.08 && chroma(dev[*i]) > 0.03).collect();
     cand.sort_by(|a, b| mag[*b].partial_cmp(&mag[*a]).unwrap());
     let wk = label_index(Some('K'));
     let bk = label_index(Some('k'));
 
-    // check glow: red tint around a king
     let mut check: Option<char> = None;
     for i in 0..64 {
         if labels[i] == wk || labels[i] == bk {
@@ -427,7 +395,6 @@ fn highlights(stats: &[SquareStats], labels: &[usize], wab: bool) -> (Vec<String
 
     let mut last = Vec::new();
     let mut stm = None;
-    // Best pair explained by one translucent overlay: ring = (1-a)*bg + a*C, same a and C.
     let ring = |i: usize| stats[i].inset_rgb;
     let bgc = |i: usize| med[(i / 8 + i % 8) % 2];
     let mut best_pair: Option<(usize, usize, f32)> = None;
@@ -440,7 +407,6 @@ fn highlights(stats: &[SquareStats], labels: &[usize], wab: bool) -> (Vec<String
             let dbg: Vec<f32> = (0..3).map(|k| bi[k] - bj[k]).collect();
             let nb = dbg.iter().map(|v| v * v).sum::<f32>();
             let (one_minus_a, resid) = if nb < 1e-4 {
-                // same background: the two tinted squares must look the same
                 (f32::NAN, dob.iter().map(|v| v * v).sum::<f32>().sqrt())
             } else {
                 let t = dob.iter().zip(&dbg).map(|(a, b)| a * b).sum::<f32>() / nb;
@@ -452,7 +418,6 @@ fn highlights(stats: &[SquareStats], labels: &[usize], wab: bool) -> (Vec<String
                 if !(0.08..=0.97).contains(&a) {
                     continue;
                 }
-                // implied overlay colour must be a real colour
                 let ok = (0..3).all(|k| {
                     let c = (oi[k] - one_minus_a * bi[k]) / a;
                     (-0.15..=1.15).contains(&c)
@@ -491,7 +456,6 @@ fn highlights(stats: &[SquareStats], labels: &[usize], wab: bool) -> (Vec<String
                 let from = if t == a { b } else { a };
                 last = vec![square_name_for(from / 8, from % 8, wab), square_name_for(t / 8, t % 8, wab)];
             }
-            // a king on a highlighted square is tinted, not in check
             if check.is_some() {
                 let kings_hl = [a, b].iter().any(|&i| king_sq(i));
                 if kings_hl {

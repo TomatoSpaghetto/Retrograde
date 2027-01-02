@@ -1,4 +1,3 @@
-//! Odd inputs must never panic; a clean synthetic board must be detected precisely.
 use vision::*;
 
 fn opts() -> ReadOptions {
@@ -38,7 +37,6 @@ fn detects_plain_board() {
         assert!((q.corners[i][0] - want[i][0]).abs() < 2.5 && (q.corners[i][1] - want[i][1]).abs() < 2.5, "{:?}", q);
     }
     assert!(conf > 0.5);
-    // empty board reads as empty, with king warnings rather than errors
     let r = read_board(&img, &opts()).expect("read");
     assert_eq!(r.placement, "8/8/8/8/8/8/8/8");
     assert!(r.warnings.iter().any(|w| w.contains("king")));
@@ -50,7 +48,7 @@ fn odd_images_do_not_panic() {
         (0, 0, vec![]),
         (1, 1, vec![0, 0, 0, 255]),
         (15, 15, vec![128; 15 * 15 * 4]),
-        (100, 100, vec![0; 10]), // data too short
+        (100, 100, vec![0; 10]),
         (500, 500, vec![0; 500 * 500 * 4]),
         (300, 300, (0..300 * 300 * 4).map(|i| ((i * 7919) % 251) as u8).collect()),
         (2000, 64, vec![200; 2000 * 64 * 4]),
@@ -74,8 +72,8 @@ fn odd_quads_and_learned_data_do_not_panic() {
         [[f32::NAN, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
         [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]],
         [[1e9, 1e9], [-1e9, 1e9], [1e9, -1e9], [0.0, 0.0]],
-        [[450.0, 450.0], [50.0, 450.0], [50.0, 50.0], [450.0, 50.0]], // rotated 180
-        [[50.0, 50.0], [450.0, 60.0], [400.0, 470.0], [60.0, 430.0]], // perspective
+        [[450.0, 450.0], [50.0, 450.0], [50.0, 50.0], [450.0, 50.0]],
+        [[50.0, 50.0], [450.0, 60.0], [400.0, 470.0], [60.0, 430.0]],
         [[f32::INFINITY, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
     ];
     for q in quads {

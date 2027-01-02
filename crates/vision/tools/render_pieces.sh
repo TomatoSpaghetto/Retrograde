@@ -1,5 +1,4 @@
 #!/bin/sh
-# Render every lichess piece set to 192px PNGs under testdata/pieces/<set>/<wK..bP>.png
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 SRC=${PIECE_SRC:-$HERE/../../assets/lila-src/public/piece}

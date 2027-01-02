@@ -1,4 +1,3 @@
-// node tools/wasm_bench.mjs <wasm> <raw-rgba-file> <w> <h> [runs]
 import { readFileSync } from 'node:fs';
 const [wasmPath, rawPath, w, h, runs = '5'] = process.argv.slice(2);
 const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {});

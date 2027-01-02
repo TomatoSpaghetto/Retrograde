@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic chess-board image generator with ground truth.
-
-Suites (each writes <out>/<suite>/NNNNNN.{png,jpg} + gt.jsonl):
-  train    board-only images, heavy overlay variety (classifier training)
-  screens  full fake screenshots: UI clutter, player bars, eval bar, outside coords,
-           rescaling, JPEG (detection + end-to-end eval)
-  book     printed-diagram style (white / hatched or grey squares, frame)
-  photo    perspective-warped boards with lighting and noise (photo-mode check)
-
-Ground-truth line fields: file, placement (FEN field 1), white_at_bottom,
-quad [[x,y] TL,TR,BR,BL as displayed], last_move [from,to] | null,
-stm_hint 'w'|'b'|null, check_side, set, theme, source.
-
-Usage: gen.py --suite screens --sets heldout --n 300 --seed 7 --out testdata
-"""
 import argparse, io, json, math, os, random
 
 import chess
@@ -26,7 +11,6 @@ ROOT = os.path.dirname(HERE)
 PIECES = os.path.join(ROOT, 'testdata', 'pieces')
 TEX = os.path.join(ROOT, '..', '..', 'assets', 'lila-src', 'public', 'images', 'board')
 
-# Sets that don't depict ordinary chess pieces are excluded everywhere.
 EXCLUDED = {'disguised', 'shapes', 'letter', 'mono', 'anarcandy', 'horsey', 'kiwen-suwi', 'firi',
             'shahi-ivory-brown'}
 HELDOUT = ['staunty', 'tatiana', 'companion', 'kosal', 'riohacha', 'fresca', 'mpchess', 'celtic']
@@ -56,19 +40,19 @@ TEXTURES = [f for f in ['blue-marble.jpg', 'blue.png', 'blue2.jpg', 'blue3.jpg',
                         'purple.png', 'wood.jpg', 'wood2.jpg', 'wood3.jpg', 'wood4.jpg', 'horsey.jpg']
             if os.path.exists(os.path.join(TEX, f))]
 
-SOLID = [((240, 217, 181), (181, 136, 99)),   # lichess brown
-         ((222, 227, 230), (140, 162, 173)),  # lichess blue
-         ((255, 255, 221), (134, 166, 102)),  # lichess green
-         ((235, 236, 208), (119, 149, 86)),   # chess.com green
-         ((237, 214, 176), (184, 135, 98)),   # chess.com brown
-         ((234, 233, 210), (75, 115, 153)),   # chess.com blue
-         ((215, 224, 229), (122, 157, 178)),  # icy sea
-         ((240, 241, 240), (196, 216, 228)),  # light blue/grey
-         ((232, 235, 239), (125, 135, 150)),  # grey
-         ((239, 239, 239), (171, 171, 171)),  # newspaper-ish
-         ((227, 193, 111), (184, 139, 74)),   # walnut
-         ((255, 255, 255), (229, 136, 155)),  # bubblegum
-         ((158, 158, 158), (99, 99, 99)),     # dark mode
+SOLID = [((240, 217, 181), (181, 136, 99)),
+         ((222, 227, 230), (140, 162, 173)),
+         ((255, 255, 221), (134, 166, 102)),
+         ((235, 236, 208), (119, 149, 86)),
+         ((237, 214, 176), (184, 135, 98)),
+         ((234, 233, 210), (75, 115, 153)),
+         ((215, 224, 229), (122, 157, 178)),
+         ((240, 241, 240), (196, 216, 228)),
+         ((232, 235, 239), (125, 135, 150)),
+         ((239, 239, 239), (171, 171, 171)),
+         ((227, 193, 111), (184, 139, 74)),
+         ((255, 255, 255), (229, 136, 155)),
+         ((158, 158, 158), (99, 99, 99)),
          ((200, 200, 200), (120, 120, 120))]
 
 PIECE_FILE = {'P': 'wP', 'N': 'wN', 'B': 'wB', 'R': 'wR', 'Q': 'wQ', 'K': 'wK',
@@ -97,11 +81,9 @@ def font(size, which=0):
 
 
 def augment_piece(im, rng):
-    """Appearance augmentation for training: stroke weight, fill tint, aspect, rotation, shadow."""
     a = np.array(im, np.float32)
     rgb, al = a[..., :3], a[..., 3]
     white = rgb[al > 128].mean() > 128 if (al > 128).any() else True
-    # fill tint: shift bright (white piece) or dark (black piece) regions
     if rng.random() < 0.5:
         tint = np.array([rng.uniform(-40, 25), rng.uniform(-40, 25), rng.uniform(-50, 25)], np.float32)
         lum = rgb.mean(-1, keepdims=True) / 255.0
@@ -112,7 +94,6 @@ def augment_piece(im, rng):
         rgb = 255.0 * (rgb / 255.0) ** g
     out = np.concatenate([rgb, al[..., None]], -1).astype(np.uint8)
     im = Image.fromarray(out, 'RGBA')
-    # stroke weight: dilate / erode dark outline
     if rng.random() < 0.35:
         k = rng.choice([3, 3, 5])
         if rng.random() < 0.5:
@@ -179,10 +160,7 @@ def texture(name, size):
     return _tex_cache[key].copy()
 
 
-# ---------------------------------------------------------------- positions
-
 def random_position(rng, game_frac=0.6):
-    """Returns (board, last_move or None)."""
     if rng.random() < game_frac:
         b = chess.Board()
         n = rng.randint(0, 120)
@@ -195,7 +173,6 @@ def random_position(rng, game_frac=0.6):
             b.push(m)
         b.gen_kind = 'game'
         return b, (b.peek() if b.move_stack else None)
-    # random placement: balanced piece types
     b = chess.Board(None)
     sq = list(range(64))
     rng.shuffle(sq)
@@ -211,8 +188,6 @@ def random_position(rng, game_frac=0.6):
     b.gen_kind = 'random'
     return b, None
 
-
-# ---------------------------------------------------------------- board drawing
 
 def edges(B):
     return [round(i * B / 8) for i in range(9)]
@@ -234,7 +209,6 @@ def make_theme(rng, kind=None):
         paper = rng.choice([(255, 255, 255), (250, 248, 240), (242, 238, 228)])
         return {'kind': 'book', 'paper': paper, 'dark': rng.choice(['hatch', 'hatch', 'grey', 'dots']),
                 'pitch': rng.choice([2, 3, 3, 4, 5]), 'frame': rng.randint(1, 4)}
-    # random hue pair
     import colorsys
     h = rng.random()
     h2 = (h + rng.uniform(-0.08, 0.08)) % 1
@@ -351,7 +325,6 @@ def draw_arrow(img, B, rc0, rc1, color, alpha, rng):
 
 
 def render_board(rng, B, set_name, theme, board, wab, last_move, overlays=True, coords=None):
-    """Returns RGBA board image and metadata."""
     img = draw_squares(theme, B, rng)
     E = edges(B)
     p = B / 8
@@ -412,8 +385,6 @@ def render_board(rng, B, set_name, theme, board, wab, last_move, overlays=True, 
     return img, meta
 
 
-# ---------------------------------------------------------------- screenshot composition
-
 WORDS = ['Magnus', 'Hikaru', 'GM', 'IM', 'Blitz', 'Rapid', '3+2', '10+0', 'Analysis', 'Share', 'Rematch',
          'Draw', 'Resign', 'e4', 'Nf3', 'O-O', 'Qxd5+', 'Rated', 'Casual', 'Opening', 'Sicilian Defense',
          '1.', '2.', '0:42', '1:05:13', '+1.3', 'Best move', 'Inaccuracy', 'Brilliant', 'Chat', 'Moves']
@@ -424,7 +395,6 @@ def rand_text(rng):
 
 
 def compose_screen(rng, board_img, B):
-    """Place board on a cluttered canvas. Returns canvas RGB and board top-left."""
     if rng.random() < 0.3:
         fr = rng.choice([0, 0, 0, 2, 4, 8, 14])
         col = tuple(rng.randrange(256) for _ in range(3))
@@ -441,7 +411,6 @@ def compose_screen(rng, board_img, B):
     d = ImageDraw.Draw(canvas)
     fg = (200, 200, 200) if dark_ui else (40, 40, 40)
     panel = tuple(max(0, min(255, v + rng.randint(-25, 25))) for v in bg)
-    # side panels with text (move list, chat)
     for _ in range(rng.randint(0, 4)):
         x0 = rng.randint(0, W - 20); y0 = rng.randint(0, H - 20)
         x1 = min(W, x0 + rng.randint(40, 500)); y1 = min(H, y0 + rng.randint(30, 600))
@@ -452,7 +421,6 @@ def compose_screen(rng, board_img, B):
             if yy > y1 - fs:
                 break
             d.text((x0 + 6, yy), rand_text(rng), fill=fg, font=font(fs))
-    # random icons
     for _ in range(rng.randint(0, 12)):
         x, y, s = rng.randint(0, W), rng.randint(0, H), rng.randint(8, 40)
         c = tuple(rng.randrange(256) for _ in range(3))
@@ -460,13 +428,11 @@ def compose_screen(rng, board_img, B):
             d.ellipse([x, y, x + s, y + s], fill=c)
         else:
             d.rounded_rectangle([x, y, x + s * 2, y + s], radius=4, fill=c)
-    # eval bar
     if rng.random() < 0.3 and L > 30:
         x = L - rng.randint(18, 30)
         split = T + int(B * rng.uniform(0.2, 0.8))
         d.rectangle([x, T, x + 14, split], fill=(64, 64, 64))
         d.rectangle([x, split, x + 14, T + B], fill=(240, 240, 240))
-    # player bars
     if rng.random() < 0.7:
         fs = rng.randint(12, 22)
         if T > fs + 8:
@@ -474,9 +440,7 @@ def compose_screen(rng, board_img, B):
             d.rectangle([L + B - 90, T - fs - 8, L + B, T - 2], fill=(255, 255, 255) if rng.random() < .5 else (30, 30, 30))
         if Bm > fs + 8:
             d.text((L + 4, T + B + 4), rand_text(rng), fill=fg, font=font(fs))
-    # clear board area then paste board (panels may have covered it)
     canvas.paste(board_img.convert('RGB'), (L, T))
-    # outside coordinates
     if rng.random() < 0.2:
         fs = int(B / 8 * 0.22)
         for i in range(8):
@@ -488,7 +452,6 @@ def compose_screen(rng, board_img, B):
 
 
 def finish(rng, img, quad, jpeg_p=0.45, scale_p=0.3, blur_p=0.1):
-    """Random rescale / blur. Returns image and transformed quad. JPEG decided by caller."""
     q = [list(map(float, c)) for c in quad]
     if rng.random() < scale_p:
         f = rng.uniform(0.55, 1.35)
@@ -513,7 +476,6 @@ def save(img, path_noext, use_jpeg, rng):
 
 
 def photo_warp(rng, board_img, B):
-    """Perspective warp onto a table texture with lighting + noise."""
     pad = int(B * rng.uniform(0.15, 0.45))
     W, H = B + 2 * pad, B + 2 * pad
     base = np.array(board_img.convert('RGB'), np.float32)
@@ -522,7 +484,6 @@ def photo_warp(rng, board_img, B):
     table[:] = tc
     table += np.random.default_rng(rng.randrange(1 << 30)).normal(0, 12, (H, W, 1)).astype(np.float32)
     table = cv2.GaussianBlur(table, (0, 0), 3)
-    # board frame
     fr = int(B * 0.04)
     framed = np.full((B + 2 * fr, B + 2 * fr, 3), tc * 0.6, np.float32)
     framed[fr:fr + B, fr:fr + B] = base
@@ -539,7 +500,6 @@ def photo_warp(rng, board_img, B):
     warped = cv2.warpPerspective(framed, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
     mask = cv2.warpPerspective(np.ones(framed.shape[:2], np.float32), M, (W, H))
     out = table * (1 - mask[..., None]) + warped * mask[..., None]
-    # lighting gradient
     gx = rng.uniform(-0.35, 0.35); gy = rng.uniform(-0.35, 0.35)
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
     light = 1 + gx * (xx / W - 0.5) + gy * (yy / H - 0.5) + rng.uniform(-0.15, 0.1)
@@ -549,7 +509,6 @@ def photo_warp(rng, board_img, B):
     out = np.clip(out, 0, 255).astype(np.uint8)
     inner = np.float32([[fr, fr], [fr + B, fr], [fr + B, fr + B], [fr, fr + B]]).reshape(-1, 1, 2)
     q = cv2.perspectiveTransform(inner, M).reshape(-1, 2)
-    # user clicks are imprecise
     q = [[float(x + rng.uniform(-1.5, 1.5) * B / 400), float(y + rng.uniform(-1.5, 1.5) * B / 400)] for x, y in q]
     return Image.fromarray(out), q
 

@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Train the square classifier on features from `cargo run --release --example extract`.
-
-usage: train.py --train a.bin [b.bin ...] [--test heldout.bin ...] [--hidden 192] [--out model/model.bin]
-Writes the CVM2 model (layer 1 int8 per-row scaled, rest f32) and prints accuracies,
-including the accuracy of the quantized model so the Rust side matches.
-"""
 import argparse, struct, sys, time
 import numpy as np
 from sklearn.neural_network import MLPClassifier
@@ -56,10 +50,8 @@ def main():
                         validation_fraction=0.08, random_state=0, verbose=False)
     clf.fit(Xs, Y)
     print(f'trained in {time.time() - t:.0f}s, {clf.n_iter_} iters, val {clf.best_validation_score_:.4f}')
-    # sklearn may drop classes absent from data; we require all 13
     assert list(clf.classes_) == list(range(13)), clf.classes_
     layers = [(W.T.astype(np.float32), b.astype(np.float32)) for W, b in zip(clf.coefs_, clf.intercepts_)]
-    # quantize first layer
     W1, b1 = layers[0]
     sc = np.abs(W1).max(1) / 127.0 + 1e-12
     W1q = np.round(W1 / sc[:, None]).clip(-127, 127).astype(np.int8)

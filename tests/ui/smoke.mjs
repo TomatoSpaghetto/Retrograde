@@ -14,9 +14,10 @@ const page = await browser.newPage();
 await page.setViewport({ width: 1440, height: 960 });
 if (process.env.DARK) await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
 const problems = [];
-page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) problems.push(`[console.${m.type()}] ${m.text()}`); });
+page.on('console', (m) => { if (['error', 'warning'].includes(m.type()) && !/^Failed to load resource: the server responded with a status of 4\d\d/.test(m.text())) problems.push(`[console.${m.type()}] ${m.text()}`); });
 page.on('pageerror', (e) => problems.push(`[pageerror] ${e.message}`));
 page.on('requestfailed', (r) => { if (r.failure()?.errorText !== 'net::ERR_ABORTED') problems.push(`[requestfailed] ${r.url()} ${r.failure()?.errorText}`); });
+page.on('response', (r) => { if (r.status() >= 400 && !(r.status() === 404 && /lichess\.(org|ovh)\/api\/cloud-eval/.test(r.url()))) problems.push(`[http ${r.status()}] ${r.request().method()} ${r.url()}`); });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const T0 = Date.now();
@@ -101,6 +102,63 @@ const scenarios = {
     await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
     log('after promo:', (await state()).game.moves.join(' '));
   },
+  async board() {
+    await page.goto(BASE + '#setup', { waitUntil: 'load' });
+    await page.waitForSelector('.sq[data-sq="e4"]');
+    await page.click('[data-sub="edit"]');
+    await page.$eval('#fenInput', (e) => { e.value = '8/P6k/8/8/8/8/6K1/8 w - - 0 1'; e.dispatchEvent(new Event('change')); });
+    await page.click('[data-goto="play"]');
+    await page.click('[data-opp="none"]');
+    const open = () => page.$eval('.promo', (e) => !e.hidden && e.children.length);
+    const moves = async () => (await state()).game.moves.join(' ');
+    await clickSq('a7'); await clickSq('a8');
+    await page.waitForSelector('.promo-pick');
+    await page.keyboard.press('Escape');
+    if (await open()) throw new Error('Escape left the promotion picker open');
+    if (await moves()) throw new Error('Escape made a move: ' + await moves());
+    await clickSq('a7'); await clickSq('a8');
+    await page.waitForSelector('.promo-pick');
+    const focused = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+    await page.keyboard.press('Enter');
+    await waitFor(async () => (await moves()) !== '', 3000, 'keyboard promotion');
+    log('keyboard promotion:', focused, '→', await moves());
+    if (!/a8=Q/.test(await moves())) throw new Error('keyboard pick did not promote to a queen: ' + await moves());
+    await page.click('#takeback');
+    await waitFor(async () => (await moves()) === '', 3000, 'take back');
+    await clickSq('a7'); await clickSq('a8');
+    await page.waitForSelector('.promo-pick');
+    await page.evaluate(() => window.__retro.board.setFen('8/P5k1/8/8/8/8/6K1/8 w - - 0 1'));
+    if (await open()) throw new Error('promotion picker stayed open after the position changed');
+    await page.evaluate(() => window.__retro.board.setFen('8/P6k/8/8/8/8/6K1/8 w - - 0 1'));
+    await clickSq('a7'); await clickSq('a8');
+    await page.waitForSelector('.promo-pick');
+    await page.mouse.click(5, 5);
+    if (await open()) throw new Error('a tap outside the board left the promotion picker open');
+    if (await moves()) throw new Error('a tap outside the board made a move: ' + await moves());
+    const touch = (type, sq, id, extra = {}) => page.evaluate((type, sq, id, extra) => {
+      const el = document.querySelector(`.sq[data-sq="${sq}"]`).getBoundingClientRect();
+      const o = { bubbles: true, cancelable: true, pointerId: id, pointerType: 'touch', isPrimary: id === 1, clientX: el.left + el.width / 2 + (extra.dx || 0), clientY: el.top + el.height / 2 + (extra.dy || 0), button: 0, buttons: type === 'pointerup' ? 0 : 1 };
+      const target = type === 'pointerdown' ? document.querySelector(`.sq[data-sq="${sq}"]`) : window;
+      target.dispatchEvent(new PointerEvent(type, o));
+    }, type, sq, id, extra);
+    await touch('pointerdown', 'g2', 1);
+    await touch('pointermove', 'g2', 1, { dx: 12 });
+    await touch('pointermove', 'f3', 1);
+    await touch('pointercancel', 'f3', 1);
+    if (await moves()) throw new Error('a cancelled drag made a move: ' + await moves());
+    if (await page.$('.pc.ghost')) throw new Error('a cancelled drag left its ghost piece behind');
+    await touch('pointerdown', 'g2', 1);
+    await touch('pointermove', 'g2', 1, { dx: 12 });
+    await touch('pointerdown', 'h1', 2);
+    await touch('pointermove', 'h2', 2);
+    await touch('pointerup', 'h2', 2);
+    if (await moves()) throw new Error('a second finger ended the drag: ' + await moves());
+    await touch('pointermove', 'f3', 1);
+    await touch('pointerup', 'f3', 1);
+    await waitFor(async () => (await moves()) !== '', 3000, 'drag with a second finger down');
+    log('drag with a second finger resting:', await moves());
+    if (!/Kf3/.test(await moves())) throw new Error('the first finger\'s drag did not move the king: ' + await moves());
+  },
   async trace() {
     await page.goto(BASE + '#setup', { waitUntil: 'load' });
     await page.waitForSelector('.sq[data-sq="e4"]');
@@ -152,7 +210,8 @@ const scenarios = {
       await page.evaluate((src) => {
         document.querySelector('[data-sub="shot"]').click();
         if (!document.getElementById('shot').hidden) document.getElementById('clearShot').click();
-        document.querySelector(`[data-src="${src}"]`).click();
+        const photo = document.getElementById('srcPhoto');
+        if (photo.checked !== (src === 'photo')) photo.click();
         window.__retro.S.shot = null;
       }, rec.source === 'photo' ? 'photo' : 'screenshot');
       const input = await page.$('#file');
@@ -226,9 +285,8 @@ const scenarios = {
       await page.waitForSelector('.sq[data-sq="e4"]');
       await page.click('[data-sub="edit"]');
       await page.click('#startPos');
-      await page.click('[data-goto="play"]');
-      await page.click('[data-opp="engine"]');
-      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.evaluate(() => { window.scrollTo(0, 0); document.querySelector('[data-goto="play"]').click(); });
+      await page.evaluate(() => { document.getElementById('playSetup').open = true; document.querySelector('[data-opp="engine"]').click(); window.scrollTo(0, 0); });
       const jumps = [];
       const y = () => page.evaluate(() => Math.round(window.scrollY));
       for (const [a, b] of [['e2', 'e4'], ['g1', 'f3'], ['f1', 'c4']]) {

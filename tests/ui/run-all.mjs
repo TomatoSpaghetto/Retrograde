@@ -10,11 +10,16 @@ const game = flag('--game', '191112679212');
 const picked = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && argv[i - 1].startsWith('--')));
 
 const suites = [
+  { name: 'names', args: () => [] },
   { name: 'engine', args: (steps) => steps },
   { name: 'smoke', args: (steps) => steps },
   { name: 'training2', args: (steps) => [user, ...steps] },
   { name: 'imports', args: (steps) => [user, game, ...steps] },
-  { name: 'training', args: (steps) => [user, ...steps] },
+  { name: 'training', args: (steps) => [user, game, ...steps] },
+  { name: 'library', args: (steps) => steps },
+  { name: 'many', args: (steps) => steps },
+  { name: 'mobile', args: (steps) => steps },
+  { name: 'duel', args: (steps) => steps },
 ].filter((s) => !picked.length || picked.includes(s.name));
 
 fs.mkdirSync('out', { recursive: true });

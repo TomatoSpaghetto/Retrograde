@@ -1,6 +1,7 @@
 import puppeteer from 'puppeteer-core';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { openTab } from './tabs.mjs';
 
 const args = process.argv.slice(2);
 const user = args[0] || 'TomatoSpaghetto';
@@ -77,7 +78,7 @@ async function review() {
   await page.click('#importGo');
   await waitFor(() => page.evaluate(() => !!window.__retro.S.loaded?.meta), 40000, 'import');
   await P.stopIntercepting();
-  await page.click('#tab-review');
+  await openTab(page, 'review');
   await page.click('[data-depth="quick"]');
   const tr = Date.now();
   await page.click('#reviewRun');
@@ -123,6 +124,7 @@ async function review() {
     await page.screenshot({ path: 'out/t2-retry.png' });
     await page.click('[data-rv="back"]');
   }
+  await page.click('#rvView [data-view="report"]');
   const add = await page.$('[data-rv="practice"]:not([disabled])');
   if (add) {
     await add.click();
@@ -246,7 +248,7 @@ async function lessons() {
   await waitFor(() => page.evaluate(() => window.__retro.S.tab === 'puzzles' && window.__retro.trainer.state.cur?.stage === 'user'), 40000, 'drill puzzle');
   await solveCurrent(P);
   log('drill:', await text('#pzIntro .banner'), '|', await text('#pzSay'));
-  await page.click('#tab-lessons');
+  await openTab(page, 'lessons');
   await page.screenshot({ path: 'out/t9-lessons.png' });
   return P;
 }
@@ -264,11 +266,14 @@ async function progress() {
     rows: [...document.querySelectorAll('#progOut .pg-table tbody tr')].slice(0, 6).map((r) => r.textContent.replace(/\s+/g, ' ').trim()),
   }));
   log(JSON.stringify(s));
-  const chart = await page.$('#pgRating');
-  if (chart) {
-    const b = await chart.boundingBox();
+  for (let k = 0; k < 10; k++) {
+    const chart = await page.$('#pgRating');
+    if (!chart) break;
+    const b = await chart.boundingBox().catch(() => null);
+    if (!b) { await sleep(200); continue; }
     await page.mouse.move(b.x + b.width * 0.5, b.y + b.height * 0.5);
-    log('tooltip:', await text('#pgRating .tip'));
+    log('tooltip:', await text('#pgRating .tip').catch(() => ''));
+    break;
   }
   await page.screenshot({ path: 'out/t10-progress.png', fullPage: false });
   const el = await page.$('#progOut');

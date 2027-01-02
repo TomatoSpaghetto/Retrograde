@@ -1,6 +1,7 @@
 import puppeteer from 'puppeteer-core';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { openTab } from './tabs.mjs';
 
 const only = process.argv.slice(2);
 fs.mkdirSync('out', { recursive: true });
@@ -144,6 +145,42 @@ const scenarios = {
     await page.close();
   },
 
+  async shared() {
+    const gets = [];
+    const watch = (page) => page.on('request', (r) => { if (r.method() === 'GET' && /stockfish-19(-single)?\.wasm$/.test(r.url())) gets.push(r.url().split('/').pop()); });
+    const reviewOnce = async (page) => {
+      await page.goto('http://localhost:8772/#setup', { waitUntil: 'load' });
+      await page.waitForSelector('.sq[data-sq="e4"]');
+      await setting(page, { net: 'full', threads: 2, searchNet: 'full', searchEngines: 3 });
+      await page.click('[data-sub="moves"]');
+      await page.$eval('#movesText', (e) => { e.value = ''; });
+      await page.type('#movesText', '1.e4c52.Nf3e63.Nc3a64.d4cxd45.Nxd4Qc7');
+      await page.click('#loadMoves');
+      await waitFor(() => page.evaluate(() => window.__retro.S.loaded?.moves.length === 10), 5000, 'the glued moves to load');
+      await openTab(page, 'review');
+      await page.click('#reviewSrc [data-src="loaded"]');
+      await page.click('[data-depth="quick"]');
+      await page.click('#reviewRun');
+      await waitFor(() => page.evaluate(() => window.__retro.review.state.run?.status === 'done'), 240000, 'the review');
+      return page.evaluate(() => window.__retro.review.state.run.engines.map((e) => e.build?.file));
+    };
+    const page = await newPage();
+    await page.goto('http://localhost:8772/#setup', { waitUntil: 'load' });
+    await reset(page);
+    await page.evaluate(() => caches.delete('retrograde-stockfish-net'));
+    watch(page);
+    const files = await reviewOnce(page);
+    log('review engines', files.join(', '), '· network downloads', gets.length, gets.join(', '));
+    if (gets.length !== 1) throw new Error(`the full network was downloaded ${gets.length} times, not once`);
+    if (!files.every((f) => f === 'stockfish-19.js')) throw new Error('the review engines did not share the multi-threaded build: ' + files.join(', '));
+    await page.close();
+    const again = await newPage();
+    watch(again);
+    await reviewOnce(again);
+    log('second visit: network downloads', gets.length - 1);
+    if (gets.length !== 1) throw new Error('the second visit downloaded the network again instead of using the stored copy');
+    await again.close();
+  },
   async worker() {
     const page = await newPage();
     await page.goto('http://localhost:8771/#play', { waitUntil: 'load' });

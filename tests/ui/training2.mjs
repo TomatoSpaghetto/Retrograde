@@ -1,6 +1,7 @@
 import puppeteer from 'puppeteer-core';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { openTab } from './tabs.mjs';
 
 const args = process.argv.slice(2);
 const user = args[0] || 'TomatoSpaghetto';
@@ -53,7 +54,15 @@ async function newPage(name, { intercept = null } = {}) {
   const move = (u) => page.evaluate((u) => { const b = window.__retro.board; if (!b.movable) return false; b.movable.onMove(u); return true; }, u);
   const text = (sel) => page.$eval(sel, (e) => e.textContent.trim()).catch(() => '');
   const stop = async () => { net.on = false; await page.setRequestInterception(false); };
-  return { page, problems, log, waitFor, open, move, text, stop };
+  const tap = async (sel) => {
+    for (let i = 0; ; i++) {
+      try { return await page.click(sel); } catch (e) {
+        if (i >= 6 || !/detached|not clickable|No node found/i.test(e.message)) throw e;
+        await sleep(150);
+      }
+    }
+  };
+  return { page, problems, log, waitFor, open, move, text, stop, tap };
 }
 const chesscom = async (req) => {
   if (!req.url().startsWith('https://api.chess.com/')) return false;
@@ -73,19 +82,48 @@ async function play() {
   await page.click('#threatOn');
   await waitFor(() => page.evaluate(() => !!window.__retro.board.movable), 10000, 'board ready');
   await move('f3e5');
-  await waitFor(async () => /Are you sure/.test(await text('#coachBox')), 30000, 'coach warning');
-  log('coach:', (await text('#coachBox')).replace(/\s+/g, ' '));
+  await waitFor(async () => /Are you sure/.test(await text('#coachBox')), 60000, 'coach warning');
+  const warn = (await text('#coachBox')).replace(/\s+/g, ' ');
+  log('coach:', warn.slice(0, 400));
+  if (!/is a blunder/.test(warn) || !/How Black makes the most of it/.test(warn) || !/Better was/.test(warn)) throw new Error('the coach warning should name the blunder and show both lines: ' + warn.slice(0, 300));
+  await page.click('#coachBox .rv-chip');
+  await waitFor(async () => /^Line: 3… Nxe5/.test(await text('#status')), 5000, 'coach line on the board');
+  await page.keyboard.press('ArrowRight');
+  await waitFor(async () => /^Line: 3… Nxe5 4\./.test(await text('#status')), 5000, 'stepping the coach line');
+  await page.click('[data-coach="unpeek"]');
   await sleep(300);
   await page.screenshot({ path: 'out/u1-coach.png' });
   await page.click('[data-coach="back"]');
   const fen = await page.evaluate(() => { const g = window.__retro.S.game; return g.ply ? g.moves[g.ply - 1].fen : g.start; });
   if (!fen.startsWith('r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2')) throw new Error('take back did not restore the position: ' + fen);
   await move('f1c4');
-  await waitFor(async () => /good move|is fine/.test(await text('#coachBox')), 30000, 'coach praise');
-  log('coach after Bc4:', await text('#coachBox'));
+  await waitFor(async () => /Bc4 is (the best move|excellent|good|a book move|a great move)/.test(await text('#coachBox')), 60000, 'coach verdict');
+  log('coach after Bc4:', (await text('#coachBox')).replace(/\s+/g, ' ').slice(0, 300));
   await waitFor(() => page.evaluate(() => window.__retro.S.game.ply >= 2 && !window.__retro.S.thinking), 30000, 'bot reply');
+  await waitFor(async () => /Black's move/i.test(await text('#coachBox')) && /Your move/i.test(await text('#coachBox')), 60000, 'coach on the reply');
+  log('coach after the reply:', (await text('#coachBox')).replace(/\s+/g, ' ').slice(0, 400));
+  await waitFor(async () => !!(await page.$('[data-coach="nudge"]')), 60000, 'coach buttons');
+  await page.click('[data-coach="reveal"]');
+  await waitFor(() => page.evaluate(() => /Best: /.test(document.querySelector('#coachBox').textContent) && !!document.querySelector('#coachBox .co-now .rv-chip')), 60000, 'the best lines');
+  const best = (await text('#coachBox')).replace(/\s+/g, ' ');
+  const names = [...best.matchAll(/(Best|Second best|Third best): (\S+ \S+)/g)].map((m) => m[2]);
+  log('best lines:', names.join(', '));
+  if (names.length < 2 || new Set(names).size !== names.length) throw new Error('the best lines should be different moves: ' + names.join(', '));
+  await page.evaluate(() => [...document.querySelectorAll('#coachBox .co-now .rv-chip')][0].click());
+  await waitFor(async () => /^Line: \d+\./.test(await text('#status')), 5000, 'a best line on the board');
+  await page.keyboard.press('ArrowRight');
+  await waitFor(async () => /^Line: \d+\. \S+ \d+…/.test(await text('#status')) || /^Line: \d+\. \S+ \S+/.test(await text('#status')), 5000, 'stepping a best line');
+  await page.click('[data-coach="unpeek"]').catch(() => {});
+  await page.click('[data-coach="reveal"]');
+  await page.click('[data-coach="nudge"]');
+  const marked = await page.$$eval('.sq.hint', (x) => x.map((e) => e.dataset.sq));
+  log('Which piece? marks', marked.join(' '));
+  if (marked.length !== 1) throw new Error('Which piece? should mark exactly one square');
+  await page.click('[data-coach="nudge"]');
   await waitFor(async () => (await text('#threatNote')).length > 0 && !/Looking/.test(await text('#threatNote')), 30000, 'threat note');
   log('threats:', await text('#threatNote'));
+  log('opening line in Play:', await text('#playOpening'));
+  if (!/Italian Game|King's Pawn Game/.test(await text('#playOpening'))) throw new Error('Play should name the opening: ' + await text('#playOpening'));
   await page.evaluate(() => { if (document.querySelector('#coachOn').checked) document.querySelector('#coachOn').click(); });
   await page.click('[data-opp="maia"]');
   await page.select('#maiaElo', '1100');
@@ -107,24 +145,54 @@ async function play() {
 
 async function explain() {
   const P = await newPage('explain');
-  const { page, log, waitFor, open, text } = P;
+  const { page, log, waitFor, open, text, tap } = P;
   await open('#setup');
   await page.click('[data-sub="moves"]');
   await page.type('#movesText', '1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7#');
   await page.click('#loadMoves');
-  await page.click('#tab-review');
+  await openTab(page, 'review');
   await page.click('[data-depth="quick"]');
   await page.click('#reviewRun');
   await waitFor(() => page.evaluate(() => !!window.__retro.review.state.result), 120000, 'review');
-  const why = await page.evaluate(() => window.__retro.review.state.result.per.filter((p) => p.tag).map((p) => `${p.san}: ${p.why?.motif} · ${p.why?.text}`));
+  const why = await page.evaluate(() => window.__retro.review.state.result.per.filter((p) => p.tag).map((p) => `${p.san}: ${p.kind} · ${p.why?.motif} · ${p.why?.text}`));
   log(why.join(' | '));
-  if (!why.some((w) => /Nf6: allows-mate/.test(w))) throw new Error('Nf6?? was not explained as allowing mate');
-  await page.click('#rvMoves [data-ply="6"]');
+  if (!why.some((w) => /Nf6: blunder · allows-mate/.test(w))) throw new Error('Nf6?? was not called a blunder that allows mate');
+  const coach = await text('.rv-coach');
+  log('coach:', coach);
+  if (!coach) throw new Error('the report has no coach line');
+  const rows = await page.$$eval('.rv-classes tbody tr', (trs) => trs.map((tr) => `${tr.cells[0].textContent.trim()} ${tr.querySelector('.rv-kname').lastChild.textContent.trim()} ${tr.cells[2].textContent.trim()}`));
+  log('table:', rows.join(' / '));
+  if (rows.length !== 11 || rows[0] !== '0 Brilliant 0' || rows[10] !== '0 Blunder 1') throw new Error('the move-type table looks wrong: ' + rows.join(' / '));
+  const summary = await text('.rv-open-note');
+  const won = await text('.field-note.rv-mate');
+  log('summary:', summary, '|', won);
+  if (!/C20 · King's Pawn Game/.test(summary) || !/White won with the Scholar's mate \(4\. Qxf7#\)/.test(won)) throw new Error('the report should name the opening and the mate');
+  await tap('[data-rv-jump="blunder|b"]');
   const card = await text('.rv-now');
-  log('card:', card.replace(/\s+/g, ' ').slice(0, 200));
-  if (/Best was/.test(card) && !/Best was \w+, with 3… /.test(card)) throw new Error('the best line is numbered wrongly: ' + card);
-  await page.click('#rvMoves [data-ply="6"]');
-  await page.click('[data-rv-threat]');
+  log('card:', card.replace(/\s+/g, ' ').slice(0, 220));
+  if (!/3… Nf6 is a blunder/.test(card) || !/the Scholar's mate in 1: Qxf7#/.test(card)) throw new Error('Nf6?? should be explained as a blunder allowing the Scholar\'s mate: ' + card);
+  const lines = await page.$$eval('.rv-now .rv-line', (x) => x.map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
+  log('lines on the blunder card:', lines.map((l) => l.slice(0, 90)).join(' || '));
+  if (lines.length < 2 || !/Better was/.test(card) || !/How White makes the most of it/.test(card)) throw new Error('the blunder card should show the refutation and the better line');
+  await tap('.rv-now .rv-chip');
+  await waitFor(async () => /^Line: /.test(await text('#status')), 5000, 'line on the board');
+  await page.keyboard.press('ArrowRight');
+  const stepped = await text('#status');
+  if (!/^Line: .+ .+/.test(stepped)) throw new Error('stepping a line: ' + stepped);
+  await tap('[data-rv="unexplore"]');
+  await page.evaluate(() => { const d = document.querySelector('.rv-deep'); if (!d.open) d.open = true; });
+  await waitFor(async () => (await page.$$('.rv-deep .rv-line')).length >= 2, 60000, "Stockfish's top lines");
+  if (!(await page.$('.board .badge-icon'))) throw new Error('the board should show the move\'s icon');
+  await tap('#rvMoves [data-ply="3"]');
+  const opening = await text('.rv-now');
+  log('card at 2. Qh5:', opening.replace(/\s+/g, ' ').slice(0, 160));
+  if (!/C20 · King's Pawn Game/.test(opening)) throw new Error('no opening name at 2. Qh5: ' + opening);
+  await tap('#rvMoves [data-ply="7"]');
+  const mate = await text('.rv-now .rv-mate');
+  log('mate card:', mate);
+  if (!/^Scholar's mate\./.test(mate)) throw new Error('the final move should be named the Scholar\'s mate: ' + mate);
+  await tap('#rvMoves [data-ply="6"]');
+  await tap('[data-rv-threat]');
   await waitFor(async () => { const t = await text('.rv-threat-line'); return t && !/Looking/.test(t); }, 30000, 'threat line');
   log('review threat line:', await text('.rv-threat-line'));
   await sleep(300);
@@ -210,11 +278,11 @@ async function modes() {
   const solve = async () => {
     await waitFor(() => page.evaluate(() => window.__retro.trainer.state.cur?.stage === 'user'), 40000, 'puzzle ready');
     for (let g = 0; g < 20; g++) {
-      const s = await page.evaluate(() => { const c = window.__retro.trainer.state.cur; return { done: c.done, stage: c.stage, u: c.p.moves[c.k] }; });
+      const s = await page.evaluate(() => { const c = window.__retro.trainer.state.cur; return c ? { done: c.done, stage: c.stage, u: c.p.moves[c.k] } : { done: true }; });
       if (s.done) return;
       if (s.stage === 'user') await move(s.u);
       await sleep(200);
-      await waitFor(() => page.evaluate(() => { const c = window.__retro.trainer.state.cur; return c.done || c.stage === 'user'; }), 10000, 'reply');
+      await waitFor(() => page.evaluate(() => { const c = window.__retro.trainer.state.cur; return !c || c.done || c.stage === 'user'; }), 10000, 'reply');
     }
   };
   await page.click('[data-mode="streak"]');
@@ -258,6 +326,36 @@ async function convert() {
   await move('d1d8');
   await waitFor(async () => /Converted/.test(await text('#lessonBox .pz-say')), 10000, 'converted');
   log('convert:', await text('#lessonBox .pz-say'));
+  const slip = '7k/8/8/8/8/8/6Q1/6K1 w - - 0 1';
+  await page.evaluate((fen) => {
+    const card = (n, title) => ({ id: `test|${n}|convert`, kind: 'convert', fen, side: 'w', ply: 41, wb: 99, title, url: null, added: Date.now() + n, tries: 0, done: false });
+    localStorage.setItem('retrograde.convert.v1', JSON.stringify([card(1, 'Game one'), card(2, 'Game two'), card(3, 'Game three')]));
+  }, slip);
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.sq[data-sq="e4"]');
+  await page.click('[data-sub="convert"][data-v="convert"]');
+  const title = async () => (await text('#lessonBox .field-note')).split(',')[0];
+  const slipIt = async () => {
+    await waitFor(() => page.evaluate(() => !!window.__retro.board.movable), 10000, 'convert board');
+    await move('g2g7');
+    await waitFor(async () => /slipped|draw/i.test(await text('#lessonBox .pz-say')), 15000, 'the slip');
+  };
+  const seen = [await title()];
+  await slipIt();
+  log('slip:', await text('#lessonBox .pz-say'));
+  if (!(await page.$('[data-cv="undo"]'))) throw new Error('Take back should be offered after the win slips');
+  await page.click('[data-cv="undo"]');
+  await waitFor(() => page.evaluate(() => !!window.__retro.board.movable), 5000, 'the position back');
+  const fen = await page.evaluate(() => window.__retro.board.map.get('g2'));
+  if (fen !== 'Q') throw new Error('Take back should put the queen back on g2');
+  for (let k = 0; k < 3; k++) {
+    await slipIt();
+    await page.click('[data-cv="next"]');
+    await waitFor(async () => (await title()) !== seen[seen.length - 1], 5000, 'the next position');
+    seen.push(await title());
+  }
+  log('next positions:', seen.join(' → '));
+  if (seen.join('|') !== 'Game three|Game two|Game one|Game three') throw new Error('Next position should go through every position: ' + seen.join(' → '));
   return P;
 }
 
@@ -313,16 +411,160 @@ async function lichess() {
   if (url.includes('code=')) throw new Error('the address still holds the code: ' + url);
   await waitFor(async () => /Fork/.test(await text('#progOut')), 15000, 'dashboard');
   log('progress:', (await text('#progOut')).replace(/\s+/g, ' ').slice(0, 160));
-  await page.click('#tab-trace');
+  await openTab(page, 'trace');
   log('trace note:', await text('#lichessNote'));
-  await page.click('#tab-progress');
+  await openTab(page, 'progress');
   await page.click('[data-lichess="out"]');
   await waitFor(async () => /Sign in with lichess/.test(await text('#progOut')), 10000, 'signed out');
   log('signed out');
   return P;
 }
 
-const steps = { play, explain, drills, modes, convert, openings, lichess };
+async function reviewflow() {
+  const P = await newPage('reviewflow');
+  const { page, log, waitFor, open, move, text, tap } = P;
+  await page.evaluateOnNewDocument(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied.push(t); }, readText: async () => window.__clip || '' } });
+  });
+  await open('#setup');
+  await page.click('[data-sub="moves"]');
+  await page.type('#movesText', '1. d4 d5 2. c4 e6 3. Nc3 Nf6');
+  await page.click('#loadMoves');
+  await page.click('#copyLoadedMoves');
+  await openTab(page, 'review');
+  await page.click('[data-depth="quick"]');
+  await page.click('#reviewRun');
+  await waitFor(() => page.evaluate(() => window.__retro.review.state.result?.per.length === 6), 120000, 'first review');
+  await page.click('#tab-setup');
+  await page.click('[data-sub="edit"]');
+  await page.click('#startPos');
+  await page.click('[data-goto="play"]');
+  await page.click('[data-opp="none"]');
+  await waitFor(() => page.evaluate(() => !!window.__retro.board.movable && window.__retro.S.game.ply === 0), 10000, 'play board');
+  for (const u of ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1b5']) { await move(u); await sleep(60); }
+  await page.click('#copyMoves');
+  await openTab(page, 'review');
+  const what = await text('#reviewWhat');
+  log('after playing, the review picks:', what);
+  const sum = await text('#reviewSummary');
+  if (!/From Play/.test(what) || !/3 moves/.test(sum)) throw new Error('the review should switch to the newer game from Play: ' + what + ' | ' + sum);
+  if (!(await page.$('.rv-stale'))) throw new Error('the old review should be marked as being of an earlier game');
+  await page.click('#reviewRun');
+  await waitFor(() => page.evaluate(() => window.__retro.review.state.result?.per.length === 5), 120000, 'review of the Play game');
+  const sans = await page.evaluate(() => window.__retro.review.state.result.per.map((p) => p.san).join(' '));
+  if (sans !== 'e4 e5 Nf3 Nc6 Bb5') throw new Error('reviewed the wrong game: ' + sans);
+  await tap('[data-rv="copy"]');
+  await waitFor(() => page.evaluate(() => (window.__copied || []).length >= 3), 10000, 'the copy from Review');
+  const copied = await page.evaluate(() => window.__copied);
+  log('copied:', JSON.stringify(copied));
+  if (copied[0] !== '1. d4 d5 2. c4 e6 3. Nc3 Nf6' || copied[1] !== '1. e4 e5 2. Nf3 Nc6 3. Bb5' || copied[2] !== copied[1]) throw new Error('copied moves look wrong');
+  if (!(await page.$eval('#reviewSetup', (d) => d.open))) await page.click('#reviewSetup > summary');
+  await page.click('[data-src="paste"]');
+  await page.evaluate(() => { window.__clip = '1.\ne4\n0:59\ne5\n0:58\n2.\nf3\nc6\n3.\nb5\na6\n4.\na4\nf6\n5.\nO-O\ne7\n6.\ne1\nb5\n7.\nb3\nd6'; });
+  await page.click('#reviewPasteClip');
+  await waitFor(async () => /Read 14 moves/.test(await text('#reviewPasteNote')), 5000, 'paste note');
+  const note = await text('#reviewPasteNote');
+  log('paste note:', note);
+  if (!/piece letters were missing/.test(note)) throw new Error('the paste note should say the piece letters were missing');
+  await page.click('#reviewRun');
+  await waitFor(() => page.evaluate(() => window.__retro.review.state.result?.per.length === 14), 120000, 'review of the pasted game');
+  const pasted = await page.evaluate(() => window.__retro.review.state.result.per.slice(0, 13).map((p) => p.san).join(' '));
+  if (pasted !== 'e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1 b5 Bb3') throw new Error('the pasted moves were read wrongly: ' + pasted);
+  await tap('[data-rv="start"]');
+  await page.click('#navNextKey');
+  const at = await page.evaluate(() => window.__retro.review.state.ply);
+  log('first key move after the book:', at, await text('.rv-now .rv-head'));
+  await page.evaluate(() => document.querySelector('.rv-settings').open = true);
+  await page.click('[data-icons="key"]');
+  const icons = await page.$$eval('#rvMoves .cls-icon', (x) => x.length);
+  await page.click('[data-icons="all"]');
+  const all = await page.$$eval('#rvMoves .cls-icon', (x) => x.length);
+  log(`move-list icons: ${icons} key, ${all} all`);
+  if (all !== 14 || icons >= all) throw new Error('the move-list icon setting does nothing');
+  await sleep(200);
+  await page.screenshot({ path: 'out/u2-reviewflow.png' });
+  return P;
+}
+
+async function select() {
+  const P = await newPage('select');
+  const { page, log, waitFor, open, text } = P;
+  await open('#play');
+  await page.evaluate(() => {
+    for (const id of ['coachOn', 'linesOn']) { const c = document.getElementById(id); if (c.checked) c.click(); }
+    for (const id of ['evalOn', 'arrowOn']) { const c = document.getElementById(id); if (!c.checked) c.click(); }
+    const b = window.__retro.board;
+    b.__redraws = 0;
+    const set = b.setLegal.bind(b);
+    b.setLegal = (m) => { b.__redraws++; return set(m); };
+  });
+  const state = () => page.evaluate(() => ({
+    sel: [...document.querySelectorAll('.board .sq.sel')].map((e) => e.dataset.sq).join(),
+    dests: [...document.querySelectorAll('.board .sq.dest,.board .sq.cap')].map((e) => e.dataset.sq).sort().join(),
+    n: window.__retro.board.__redraws,
+  }));
+  const plies = () => page.evaluate(() => window.__retro.S.game.moves.length);
+  const on = (sq) => page.evaluate((sq) => window.__retro.board.map.get(sq) || '', sq);
+  const centre = (sq) => page.$eval(`.board .sq[data-sq="${sq}"]`, (el) => { const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
+  const tapSq = async (sq) => { const [x, y] = await centre(sq); await page.mouse.click(x, y); };
+  await tapSq('g1');
+  const a = await state();
+  if (a.sel !== 'g1' || a.dests !== 'f3,h3') throw new Error('tapping the knight should show its moves: ' + JSON.stringify(a));
+  await page.evaluate(() => document.getElementById('threatOn').click());
+  const t = Date.now();
+  while (Date.now() - t < 6000 && (await state()).n - a.n < 3) await sleep(150);
+  const b = await state();
+  log(`after ${b.n - a.n} redraws while the engine works:`, JSON.stringify(b));
+  if (b.n - a.n < 2) throw new Error('the board should have been redrawn while waiting');
+  if (b.sel !== 'g1' || b.dests !== 'f3,h3') throw new Error('the selected piece and its moves should survive redraws: ' + JSON.stringify(b));
+  await tapSq('f3');
+  await waitFor(async () => (await on('f3')) === 'N', 5000, 'the knight on f3 after tapping');
+  const c = await state();
+  if (c.sel || c.dests) throw new Error('the selection should clear once the move is made: ' + JSON.stringify(c));
+  await waitFor(async () => /Nf3/.test(await text('#playMoves')), 60000, 'Nf3 in the move list');
+  await waitFor(async () => (await plies()) === 2 && (await page.evaluate(() => !!window.__retro.board.movable)), 90000, "the engine's reply");
+  const [x1, y1] = await centre('e2'), [x2, y2] = await centre('e4');
+  await page.mouse.move(x1, y1);
+  await page.mouse.down();
+  await page.mouse.move(x1 + 12, y1 - 12, { steps: 3 });
+  const mid = (await state()).n;
+  await page.evaluate(() => document.getElementById('threatOn').click());
+  await sleep(400);
+  if ((await state()).n <= mid) throw new Error('the board should redraw while the piece is being dragged');
+  await page.mouse.move(x2, y2, { steps: 6 });
+  await page.mouse.up();
+  await waitFor(async () => (await on('e4')) === 'P', 5000, 'the pawn on e4 after dragging across a redraw');
+  await waitFor(async () => (await plies()) >= 3, 60000, 'e4 in the game');
+  const direct = await page.evaluate(async () => {
+    const b = window.__retro.board;
+    await new Promise((r) => { const w = () => (b.movable ? r() : setTimeout(w, 100)); w(); });
+    const from = [...b.movable.dests.keys()].find((sq) => b.movable.dests.get(sq).length && b.map.get(sq) && (b.map.get(sq) === b.map.get(sq).toUpperCase()) === (b.movable.color === 'w'));
+    const r = b.root.getBoundingClientRect();
+    const [x, y] = b.xy(from);
+    const at = { clientX: r.left + (x + 0.5) * r.width / 8, clientY: r.top + (y + 0.5) * r.height / 8, button: 0, bubbles: true, pointerId: 1 };
+    b.root.dispatchEvent(new PointerEvent('pointerdown', at));
+    window.dispatchEvent(new PointerEvent('pointerup', at));
+    const before = b.selected;
+    const fen = window.__retro.S.game.fen || null;
+    const same = new Map(b.map);
+    const place = [...'87654321'].map((rank) => [...'abcdefgh'].map((f) => same.get(f + rank) || '1').join('')).join('/').replace(/1+/g, (m) => m.length);
+    b.setFen(place, { lastMove: b.lastMove });
+    b.setLegal({ ...b.movable });
+    const kept = b.selected;
+    const other = place.replace(/^([^/]*)/, (row) => row.split('').reverse().join(''));
+    b.setFen(other === place ? '8/8/8/8/8/8/8/8' : other);
+    const cleared = b.selected;
+    b.setFen(place, { lastMove: b.lastMove });
+    return { from, before, kept, cleared, fen };
+  });
+  log('setFen and setLegal with the same position:', JSON.stringify(direct));
+  if (!direct.before || direct.kept !== direct.before || direct.cleared !== null) throw new Error('the board should keep a selection across redraws of the same position and drop it for a new one: ' + JSON.stringify(direct));
+  await page.screenshot({ path: 'out/u2-select.png' });
+  return P;
+}
+
+const steps = { play, explain, reviewflow, drills, modes, convert, openings, lichess, select };
 const run = only.length ? only : Object.keys(steps);
 let failed = 0;
 await Promise.all(run.map(async (name) => {

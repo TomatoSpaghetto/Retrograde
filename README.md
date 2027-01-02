@@ -31,7 +31,23 @@ Layout:
 
 - **Set up a position** from a screenshot (chess.com, lichess, other sites, books), a photo of a real board (beta), a move list / PGN / FEN (read leniently, see *Pasting moves* below), by placing pieces on an editor board, or by **importing a game**: paste a chess.com or lichess game link (or a lichess study), or type a chess.com username to pick one of their recent games.
 - **Play on** from that position against Stockfish 19 (beginner levels, Elo 1400 to 3000, or full strength with the thinking time you choose), against **Maia**, a human-like bot that plays the moves lichess players rated 1100 to 1900 really play, or both sides yourself, with an eval bar, best-move arrow, up to five engine lines searched as deep as you like, hints, and lichess's cloud analysis and endgame tablebases. **Coach me** turns on a coach that works like the review, move by move as you play: while you think it looks at the position and lists what matters (the opponent's threat, a loose piece on either side, "there's a way to win material here", a king that's exposed), with *Which piece?* to mark the piece to move and *Show the best lines* to see Stockfish's three best moves told in words. When you move, it labels the move with the same types as the review (best, great, brilliant, mistake…), says what it does and shows what Stockfish expects next; before a mistake is played it stops you, explains the problem with the opponent's best reply and the better move, and lets you take it back. It also explains each of the opponent's moves, says when one was a slip you can punish, and warns you of what it threatens. Every line it shows can be stepped through on the board. **Show threats** says what the opponent would do if it were their move again. Above the moves, the name of the opening (and variation) you're in updates with every move, and a checkmate is named by its pattern.
-- **Settings** (the Stockfish button at the top): the board colours, the lite or the full NNUE network, threads, hash, analysis depth, and how deeply games are graded and searched.
+- **Two players on one device** (pass and play): every kind of help is switched off so the game is fair (eval bar,
+  best-move arrow, engine lines, hints, the coach, threats, opening names, cloud analysis); only the dots that show
+  where a piece can go stay. A chess clock (none, or 1 to 60 minutes with or without an increment) starts after
+  White's first move and stops at the end of the game; running out of time against a side that can't checkmate is
+  a draw. The board can turn to face whoever's move it is, a takeback or a draw needs the other player to agree,
+  **Pause** stops the clock, and **Resign** asks which side is resigning. Changing the opponent mid-game is
+  blocked until the game is finished or resigned.
+- **Online**: play someone else who's looking for a game, with nothing to sign up for and no rating. Pick a name
+  (kept in this browser) and a time control (or *Any*), press **Find an opponent**, and the first player looking
+  for the same time control is paired with you and colours are drawn at random. Help is switched off as in pass
+  and play. You can ask to take back, offer a draw (the offer stays open until your opponent moves), resign, abort
+  before the second move, and ask for a **rematch** with the colours swapped; reloading the page offers to rejoin
+  the game. There's no server: see *Online play* below.
+- **The look** (in Settings): sixteen piece styles, a colour for your White pieces and one for your Black pieces,
+  and twenty-four boards. In an online game you see your own board, your own pieces in your style, and your
+  opponent's pieces in the style and colours they chose (this can be turned off). See *Piece styles and boards*.
+- **Settings** (the Stockfish button at the top): the look, the lite or the full NNUE network, threads, hash, analysis depth, and how deeply games are graded and searched.
 - **Review** a game (from Set up, from Play, or pasted straight into the Review tab): Stockfish labels every move
   with the same move types as chess.com's Game Review: **brilliant**, **great**, **tricky**, **best**,
   **excellent**, **good**, **book**, **inaccuracy**, **mistake**, **miss** and **blunder** (plus *forced* for the
@@ -238,6 +254,57 @@ tests/search/                    search-quality benchmarks on real games, run un
 tools/build-book.mjs             builds the opening book from PGN files
 tools/build-openings.mjs         builds the opening names from lichess's chess-openings lists
 ```
+
+## Piece styles and boards
+
+**Pieces** (`site/js/looks.js`, with the shapes in `site/js/art/shapes.js`): Standard (the cburnett set, recoloured),
+Classic, Neon (a glowing outline of each piece), Glass, Metal, Marble, Wood, Candy, Papercraft, Crystal, Stained
+glass, Contour, Newsprint, Sketch, 8-bit (hand-drawn 16×16 sprites) and LED (a dot matrix). All but Standard are
+drawn in code from one set of piece outlines, so any colour works with any style. Each side's colour comes from
+ten swatches or a colour picker, and is kept light for White and dark for Black (in OKLCH, lightness at least 0.80
+and at most 0.42), so the two sides never look alike; a colour that's too dark or too light is adjusted and the
+dialog says so. Some styles suggest colours of their own (Neon: pink and violet).
+
+**Boards** (`site/js/boards.js`): Slate, Tournament, Club, Walnut, Maple wood, Marble, Stone, Ice, Ocean, Coral,
+Desert, Lavender, Candy, Mint, Forest, Sunset, Newsprint, 8-bit, Blueprint, Midnight, Charcoal, Cosmos, Neon grid
+and High contrast. Each sets its squares, coordinates, move dots and highlights; some add a texture or a grid.
+
+`tests/ui/looks-sheet.mjs` saves a contact sheet of every piece style in any two colours on any board
+(`node looks-sheet.mjs out/sheet.png '#ffc2f4' '#35104f' --only neon,glass`), and `boards-sheet.mjs` one of every
+board with a move, a selection and the move dots shown, for checking them by eye.
+
+## Online play
+
+GitHub Pages only serves files, so it can't pass moves between two players, and the app has no server of its
+own. Moves go through public **Nostr relays** instead: free, open servers that forward short signed messages
+between anyone connected to them. Nothing needs an account or costs anything, and no relay keeps these messages
+(they use Nostr's short-lived kinds, 25061 and 25062, which relays pass on without storing).
+
+- Each page load makes a new random key pair (secp256k1, the Schnorr signatures of BIP-340, in the WebAssembly
+  module). Players looking for a game post a short notice every few seconds with their name, time control and
+  piece style. The first two looking for the same time control are paired: one sends an offer, the other accepts.
+- Everything after that goes straight to the opponent's key, encrypted with AES-GCM under a key both sides derive
+  with ECDH (HKDF-SHA-256), so a relay sees only that two keys are exchanging messages. Every message is signed,
+  and every message that isn't signed by its sender, or doesn't decrypt, is dropped.
+- **Your opponent never learns your IP address**: nothing is sent straight between the two browsers. The relays
+  do see it, as any website you visit does; a web page can't start a VPN, so anyone who wants to hide it from the
+  relays too needs a VPN or Tor of their own.
+- Each message goes to eight relays at once and is resent until the other side confirms it, so a relay that's
+  down or drops messages doesn't stop the game (the tests play through a relay that drops a third of them).
+  A player whose messages stop for 20 seconds is shown as disconnected, and after 60 seconds the game ends:
+  aborted before the second move, otherwise won by the one still there.
+- **Fairness**: each side checks every move it receives for legality and that it's the sender's turn, and
+  accepts only one new move at a time, so a modified page can't make illegal moves or moves for the other side.
+  A takeback that crosses a move in transit comes out the same on both screens. Each player's own page keeps
+  their clock; the time an opponent reports is accepted up to a small allowance for network delay (a lag quota,
+  topped up a little every move), so a player on a slow connection isn't robbed of time, and a modified page
+  can't gain more than about a second and a half a move, plus once a reserve of a tenth of the starting time
+  (3 to 20 seconds). A page that never reports its own flag is flagged by its
+  opponent's page 10 seconds after its time runs out there. Nothing can stop someone using an engine in another
+  tab, which is one reason there's no rating.
+- **Relays**: the list is under *Relays* in the online options, one `wss://` address per line (up to 16); it's
+  kept in the browser, and *Use the defaults* restores the eight that ship with the app (`DEFAULT_RELAYS` in
+  `site/js/relays.js`). Both players need at least one relay in common.
 
 ## Put it on GitHub Pages
 
@@ -449,6 +516,7 @@ Tests:
 (cd tests/ui && node many.mjs)                     # Review many games from a zip, and the tab menus (about 40 s)
 (cd tests/ui && node mobile.mjs)                   # a phone: memory, stalled downloads, hangs, the nav bar (about 60 s)
 (cd tests/ui && node names.mjs)                    # checkmate patterns and opening names, no browser (0.2 s)
+(cd tests/ui && node duel.mjs)                     # pass and play, and online games through local test relays (about 70 s)
 (cd tests/ui && node run-all.mjs)                  # all of the above, three at a time, failures rerun on their own
 (cd tests/search && node bench.mjs --time 60)      # search quality on world-championship and TCEC positions
 ```
@@ -503,6 +571,17 @@ download leads to the lite network with a note within a minute and that the next
 that reviews finish through the hangs, and that the last control of every tab, and the practice button after
 "I was White", clears the bottom navigation bar, also with large text.
 
+`duel.mjs` tests pass and play (the clock, the board turning, takebacks and draws by agreement, resigning, help
+locked, running out of time, against a lone king too, pause, checkmate) and online play between two browsers with
+their own storage, each scenario on its own local relay (`relay.mjs`, which checks every signature with its own
+BIP-340 code and can drop, delay or hold messages): pairing, both players' names and piece styles, each keeping
+their own board, clocks agreeing on both screens, a takeback, a move sent while every connection was cut, a
+declined draw, resigning, a rematch with colours swapped, rejoining after a reload, an illegal move and a move
+list that plays for both sides (both ignored), a takeback accepted while the other player's next move was in
+transit, a draw offer accepted after a move, leaving after the game, aborting, running out of time, and eight
+moves through a relay that drops 35% of messages with a second relay that's down. `node relay.mjs 8799` runs the
+relay on its own for trying the app by hand (put `ws://localhost:8799` in the relay list).
+
 `smoke.mjs` also checks the board itself: the promotion picker closes on Escape, on a tap outside the board and
 when the position changes, and works from the keyboard; a cancelled touch drag makes no move; and a second finger
 on the screen doesn't end the first finger's drag.
@@ -524,7 +603,8 @@ University of Toronto, github.com/CSSLab/maia-chess); they are downloaded at run
 `site/js/maia-tables.js` (the network's move list and policy map) is generated from Leela Chess Zero's
 sources (GPLv3, github.com/LeelaChessZero/lc0). The opening names (`site/book/openings.json`) come from lichess-org/chess-openings, CC0. The lichess puzzle database is CC0; lichess's API, opening
 explorer and tablebase are used as their terms ask (one request at a time). coi-serviceworker is MIT (Guido
-Zuidhof). Piece artwork is the "cburnett" set by Colin M.L. Burnett (via lichess). shakmaty is GPLv3. The rest
+Zuidhof). The Standard pieces are the "cburnett" set by Colin M.L. Burnett (via lichess); the other piece styles
+and the boards are this project's own. shakmaty is GPLv3. The rest
 of this project can be treated as GPLv3 to match.
 
 ### Opening names and checkmate patterns

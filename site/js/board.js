@@ -1,4 +1,4 @@
-import { PIECES } from './pieces.js';
+import { pieceSrc, myLooks, onLooks } from './looks.js';
 
 const FILES = 'abcdefgh';
 export const sqName = (f, r) => FILES[f] + (r + 1);
@@ -44,6 +44,8 @@ export class Board {
     this.mode = 'view';
     this.map = new Map();
     this.els = new Map();
+    this.looks = null;
+    onLooks(() => this.refreshPieces());
     this.movable = null;
     this.selected = null;
     this.lastMove = null;
@@ -134,11 +136,22 @@ export class Board {
     if (!animate) { void el.offsetWidth; el.style.transition = ''; }
   }
 
+  pieceUrl(p) {
+    return pieceSrc(p, (this.looks || myLooks())[p === p.toUpperCase() ? 'w' : 'b']);
+  }
+  setLooks(looks) {
+    this.looks = looks || null;
+    this.refreshPieces();
+  }
+  refreshPieces() {
+    for (const el of this.els.values()) el.style.backgroundImage = `url("${this.pieceUrl(el.dataset.p)}")`;
+  }
+
   makePiece(p) {
     const el = document.createElement('div');
     el.className = 'pc';
     el.dataset.p = p;
-    el.style.backgroundImage = `url("${PIECES[p]}")`;
+    el.style.backgroundImage = `url("${this.pieceUrl(p)}")`;
     return el;
   }
 
@@ -329,7 +342,7 @@ export class Board {
       b.className = 'promo-pick';
       b.style.left = `${x * 12.5}%`;
       b.style.top = `${(down ? y + i : y - i) * 12.5}%`;
-      b.style.backgroundImage = `url("${PIECES[white ? role.toUpperCase() : role]}")`;
+      b.style.backgroundImage = `url("${this.pieceUrl(white ? role.toUpperCase() : role)}")`;
       b.setAttribute('aria-label', 'Promote to ' + { q: 'queen', n: 'knight', r: 'rook', b: 'bishop' }[role]);
       const pick = (ev) => { ev.stopPropagation(); this.hidePromo(); cb(m); };
       b.addEventListener('pointerdown', pick);
@@ -444,7 +457,7 @@ export function miniBoard(fen, { orientation = 'white', marks = {}, size = 160 }
     const sq = sqName(f, r);
     s += `<rect x="${x}" y="${y}" width="1" height="1" class="${(f + r) % 2 ? 'ml' : 'md'}${marks[sq] ? ' m-' + marks[sq] : ''}"/>`;
     const p = map.get(sq);
-    if (p) s += `<image href="${PIECES[p]}" x="${x}" y="${y}" width="1" height="1"/>`;
+    if (p) s += `<image href="${pieceSrc(p, myLooks()[p === p.toUpperCase() ? 'w' : 'b'])}" x="${x}" y="${y}" width="1" height="1"/>`;
   }
   return s + '</svg>';
 }

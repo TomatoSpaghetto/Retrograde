@@ -56,10 +56,12 @@
   <section class="stage" aria-label="Board">
     <div class="stage-head" id="stageHead"><span class="stage-title"></span><span class="stage-acts"></span><button class="icon" id="stageClose" aria-label="Close the board" title="Close the board (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button></div>
     <div class="board-wrap">
+      <div class="seat top" id="seatTop" hidden></div>
       <div class="board-row">
         <div class="evalbar off" id="evalbar" title="Evaluation"><div class="fill"></div><span class="ev hi"></span><span class="ev lo"></span></div>
         <div id="board"><div class="loading">Loading the chess engine…</div></div>
       </div>
+      <div class="seat bottom" id="seatBottom" hidden></div>
       <div class="board-bar">
         <span class="status" id="status" aria-live="polite"></span>
         <div class="navs" id="navs" hidden>
@@ -175,6 +177,7 @@
     <div data-pane="play" hidden>
       <div class="pane">
         <header class="pane-head"><h2>Play</h2></header>
+        <div class="match-box" id="matchBox" hidden></div>
         <p class="field-note" id="threatNote" hidden></p>
         <div class="row play-acts">
           <button id="hint">Hint</button>
@@ -203,7 +206,18 @@
               <button data-opp="engine" aria-pressed="true">Stockfish</button>
               <button data-opp="maia" aria-pressed="false">Human-like</button>
               <button data-opp="none" aria-pressed="false">Both sides</button>
+              <button data-opp="pass" aria-pressed="false">Two players</button>
+              <button data-opp="online" aria-pressed="false">Online</button>
             </div>
+            <div id="passOpts" class="pane-sub" hidden>
+              <label class="field" for="passClock">Clock
+                <select id="passClock"></select>
+              </label>
+              <label class="chip"><input type="checkbox" id="passFlip" checked><span>Turn the board for each player</span></label>
+              <p class="field-note">Two people on this device. The engine, hints, the eval bar, the coach and analysis stay off until the game ends. A takeback or a draw needs the other player's OK.</p>
+              <div class="row"><button class="primary" id="passStart">Start the game</button></div>
+            </div>
+            <div id="onlineOpts" class="pane-sub" hidden></div>
             <div id="engineOpts" class="pane-sub">
               <div class="seg" id="colorSeg" aria-label="Your colour">
                 <button data-color="w" aria-pressed="true">I'm White</button>
@@ -446,13 +460,26 @@
       <h2 id="engineTitle">Settings</h2>
       <button class="icon" id="engineClose" aria-label="Close">✕</button>
     </div>
-    <section class="dlg-sec">
-      <h3>Board</h3>
-      <label class="field" for="boardTheme">Colours
-        <select id="boardTheme">
-          <option value="slate">Slate</option><option value="walnut">Walnut</option><option value="green">Green</option>
-        </select>
-      </label>
+    <section class="dlg-sec" id="lookSec">
+      <h3>Pieces and board</h3>
+      <div class="look-preview squares" id="lookPreview" aria-hidden="true"></div>
+      <p class="look-label" id="pieceStylesLabel">Pieces</p>
+      <div class="look-grid" id="pieceStyles" role="radiogroup" aria-labelledby="pieceStylesLabel"></div>
+      <p class="look-suggest" id="lookSuggest" hidden></p>
+      <div class="look-colors">
+        <div>
+          <p class="look-label" id="whiteSwLabel">When you play White</p>
+          <div class="swatches" id="whiteSwatches" role="radiogroup" aria-labelledby="whiteSwLabel"></div>
+        </div>
+        <div>
+          <p class="look-label" id="blackSwLabel">When you play Black</p>
+          <div class="swatches" id="blackSwatches" role="radiogroup" aria-labelledby="blackSwLabel"></div>
+        </div>
+      </div>
+      <p class="muted small" id="lookNote" aria-live="polite"></p>
+      <p class="look-label" id="boardStylesLabel">Board</p>
+      <div class="board-grid" id="boardStyles" role="radiogroup" aria-labelledby="boardStylesLabel"></div>
+      <label class="chip look-opp"><input type="checkbox" id="oppLooks" checked><span>Show online opponents' own piece styles</span></label>
     </section>
     <section class="dlg-sec">
       <h3>Stockfish 19 for analysis and play</h3>

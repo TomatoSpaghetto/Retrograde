@@ -47,8 +47,8 @@ Layout:
   and play. You can ask to take back, offer a draw (the offer stays open until your opponent moves), resign, abort
   before the second move, and ask for a **rematch** with the colours swapped; reloading the page offers to rejoin
   the game. There's no server: see *Online play* below.
-- **The look** (in Settings): sixteen piece styles, a colour for your White pieces and one for your Black pieces,
-  and twenty-four boards. In an online game you see your own board, your own pieces in your style, and your
+- **The look** (in Settings): sixteen piece styles, a colour for your White pieces and one for your Black pieces
+  (from the swatches or the app's own colour picker), and twenty-four boards. In an online game you see your own board, your own pieces in your style, and your
   opponent's pieces in the style and colours they chose (this can be turned off). See *Piece styles and boards*.
 - **Settings** (the Stockfish button at the top): the look, the lite or the full NNUE network, threads, hash, analysis depth, and how deeply games are graded and searched.
 - **Review** a game (from Set up, from Play, or pasted straight into the Review tab): Stockfish labels every move
@@ -263,10 +263,16 @@ tools/build-openings.mjs         builds the opening names from lichess's chess-o
 **Pieces** (`site/js/looks.js`, with the shapes in `site/js/art/shapes.js`): Standard (the cburnett set, recoloured),
 Classic, Neon (a glowing outline of each piece), Glass, Metal, Marble, Wood, Candy, Papercraft, Crystal, Stained
 glass, Contour, Newsprint, Sketch, 8-bit (hand-drawn 16×16 sprites) and LED (a dot matrix). All but Standard are
-drawn in code from one set of piece outlines, so any colour works with any style. Each side's colour comes from
-ten swatches or a colour picker, and is kept light for White and dark for Black (in OKLCH, lightness at least 0.80
-and at most 0.42), so the two sides never look alike; a colour that's too dark or too light is adjusted and the
-dialog says so. Some styles suggest colours of their own (Neon: pink and violet).
+drawn in code from one set of piece outlines, so any colour works with any style. Each side's colour is kept light
+for White and dark for Black (in OKLCH, lightness at least 0.72 for White and at most 0.42 for Black), so the two
+sides never look alike, even sky blue against navy. There are fourteen White swatches (pale ones and brighter ones
+such as amber, coral, sky and mint) and ten Black ones, and the rainbow swatch opens the app's own colour picker
+(`site/js/color-picker.js`) rather than the system's: a square for how light and how vivid, a hue bar, and a hex
+box. The square covers only the side's allowed lightness, so everything in it can be picked; a hex typed outside
+the range is adjusted and the dialog says so. It works with a mouse, a finger or the keyboard (arrow keys, with
+Shift for bigger steps; Home and End for the least and most vivid; Page Up and Page Down for the lightest and
+darkest; Escape or Done closes it), updates the preview as you drag, and tells screen readers the colour in words.
+Some styles suggest colours of their own (Neon: pink and violet).
 
 **Boards** (`site/js/boards.js`): Slate, Tournament, Club, Walnut, Maple wood, Marble, Stone, Ice, Ocean, Coral,
 Desert, Lavender, Candy, Mint, Forest, Sunset, Newsprint, 8-bit, Blueprint, Midnight, Charcoal, Cosmos, Neon grid
@@ -532,6 +538,7 @@ Tests:
 (cd tests/ui && node names.mjs)                    # checkmate patterns and opening names, no browser (0.2 s)
 (cd tests/ui && node duel.mjs)                     # the Play menu, pass and play, and online games through local test relays (about 80 s)
 (cd tests/ui && node duel.mjs live)                # an online game through the real public relays (needs the internet)
+(cd tests/ui && node picker.mjs)                   # the colour picker: dragging, the hue bar, keys, typing, the limits, touch (about 15 s)
 (cd tests/ui && node run-all.mjs)                  # all of the above, three at a time, failures rerun on their own
 (cd tests/search && node bench.mjs --time 60)      # search quality on world-championship and TCEC positions
 ```
@@ -602,6 +609,12 @@ moves through a relay that drops 35% of messages with a second relay that's down
 of the normal run) plays a game between two browsers through the real public relays: pairing, moves, a takeback,
 the clocks and resigning. `node relay.mjs 8799` runs the relay on its own for trying the app by hand (put
 `ws://localhost:8799` in the relay list).
+
+`picker.mjs` tests the colour picker: no system colour input anywhere, opening it focuses the square, dragging
+past its corner gives the darkest and most vivid White allowed, the hue bar, the keys, a dark colour typed for
+White being lightened (and white typed for Black darkened) with the note saying so, a swatch chosen while it's
+open updating it, one side's picker closing the other's, Escape closing only the picker, 48 random picks all
+inside each side's range, a finger drag on a phone, and the dark theme.
 
 `smoke.mjs` also checks the board itself: the promotion picker closes on Escape, on a tap outside the board and
 when the position changes, and works from the keyboard; a cancelled touch drag makes no move; and a second finger

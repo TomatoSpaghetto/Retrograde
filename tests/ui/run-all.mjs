@@ -20,6 +20,7 @@ const suites = [
   { name: 'many', args: (steps) => steps },
   { name: 'mobile', args: (steps) => steps },
   { name: 'duel', args: (steps) => steps },
+  { name: 'picker', args: (steps) => steps },
 ].filter((s) => !picked.length || picked.includes(s.name));
 
 fs.mkdirSync('out', { recursive: true });

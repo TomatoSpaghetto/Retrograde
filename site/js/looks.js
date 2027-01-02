@@ -46,7 +46,20 @@ export function fromOklch(l, c, h) {
   return '#' + rgb.map((v) => gam(v).toString(16).padStart(2, '0')).join('');
 }
 
-export const SIDE_L = { w: [0.8, 1], b: [0, 0.42] };
+export function maxChroma(l, h) {
+  const r = h * Math.PI / 180, ca = Math.cos(r), sa = Math.sin(r);
+  const ok = (c) => labRgb(l, c * ca, c * sa).every((x) => x >= -1e-4 && x <= 1 + 1e-4);
+  let lo = 0, hi = 0.4;
+  for (let i = 0; i < 16; i++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; }
+  return lo;
+}
+
+export function oklchBytes(l, c, h) {
+  const r = h * Math.PI / 180;
+  return labRgb(l, c * Math.cos(r), c * Math.sin(r)).map(gam);
+}
+
+export const SIDE_L = { w: [0.72, 1], b: [0, 0.42] };
 export const DEFAULT_COLOR = { w: '#f4f1ea', b: '#2b2d33' };
 
 export function fitSide(hex, side) {
@@ -57,7 +70,7 @@ export function fitSide(hex, side) {
   return o.l >= a - 1e-3 && o.l <= b + 1e-3 ? h : fromOklch(clamp(o.l, a, b), o.c, o.h);
 }
 
-export const WHITE_SWATCHES = ['#ffffff', '#f4f1ea', '#f1e3c6', '#e6ebf0', '#f7d6de', '#d2f0e0', '#d5e7fa', '#e3d8f7', '#f4eaa8', '#f8d4bb'];
+export const WHITE_SWATCHES = ['#ffffff', '#f4f1ea', '#f1e3c6', '#e6ebf0', '#f7d6de', '#d5e7fa', '#e1c349', '#f5a25a', '#f59c8e', '#f48edf', '#b6acf4', '#7ebef4', '#4acae6', '#4dd3a1'];
 export const BLACK_SWATCHES = ['#1f2024', '#2b2d33', '#3e4149', '#3c2a1f', '#1d2a4d', '#1e3a2b', '#4d1626', '#3b2152', '#123c42', '#5a2414'];
 
 function palette(hex, side) {
